@@ -222,14 +222,15 @@ All commands run directly through `dogdouspec <command> [options]`:
   - `task start --task <TASK_ID> [--iteration <ID>] [--summary "..."]` (Transition to `in-progress`)
   - `task verify --task <TASK_ID> [--iteration <ID>] [--covers <CRITERION>] [--summary "..."]` (Transition to `verification`)
   - `task finish --task <TASK_ID> [--iteration <ID>] [--covers <CRITERION>] [--summary "..."]` (Sequential transitions to `done`, reporting every revision and any partial progress)
-  - `task block --task <TASK_ID> --summary "..." [--blocker-kind <KIND>] [--blocker-owner <OWNER>] [--blocker-review-at <TIMESTAMP>] [--condition "..."] [--next-action "..."]` (Transition to `blocked` with structured finding)
+  - `task block --task <TASK_ID> --summary "..." [--blocker-kind <KIND>] [--blocker-owner <OWNER>] [--blocker-review-at <TIMESTAMP>] [--condition "..."] [--next-action "..."]` (Transition to `blocked` with structured finding and return its record ID)
   - `task resume --task <TASK_ID> (--finding <FINDING_ID> | --all) --summary "..."` (Resolve blocker findings and resume to `in-progress`)
   - `task quick --title ... --scope ... --done-when ... --why ... [--start]` (Quick-create task)
-  - `task next [--iteration <ID>]` (Discover next actionable task with progression assessment facts)
+  - `task next [--iteration <ID>] [--stale-days N]` (Discover next actionable task with progression facts and optional inactivity advisories)
   - `task blockers [--iteration <ID>] [--task <ID>] [--owner <OWNER>] [--due-only]` (Query active blockers and recheck queue)
   - `task context --task <TASK_ID> [--iteration <ID>] [--max-bytes <N>] [--no-history]` (Read bounded context with effective iteration and Task constraints)
   - `task records --task <TASK_ID> [--last 5] [--kind verification] [--fields id,created_at,summary,checks] [--max-summary N] [--max-bytes N]` (Bounded persisted history with explicit omission/truncation metadata)
-  - `task record --task <TASK_ID> --kind verification --summary "..." --check-command "dotnet test" --check-result passed --check-exit-code 0` (Append structured evidence to existing checks without changing acceptance)
+  - `task record --task <TASK_ID> --kind verification --summary "..." --check-command "dotnet test" --check-result passed --check-exit-code 0 [--recorded-by ALIAS]` (Append structured evidence and return its record ID without changing acceptance)
+  - `task transfer --iteration FROM --task ID --to-iteration TO --expected-revision N --expected-to-revision M --successor-title TITLE --summary REASON [--carry-findings]` (Atomically transfer work to a pending successor with cited finding history)
   - `task review record --task <TASK_ID> --summary "..." [--actor <ACTOR>] [--result approved|changes-requested]` (Save an actual review as an informational note across task states)
   - `task review status --task <TASK_ID>` and `task review records --task <TASK_ID> --last 5` (Review facts and bounded history, with XML/human output)
 
@@ -241,13 +242,19 @@ All commands run directly through `dogdouspec <command> [options]`:
   explicitly configured with review requirements; unsupported submissions explain
   how to save a note. Notes use existing XML records, including after completion.
 
-  Before starting or resuming a selected Task, read `task context --no-history`. Its essential constraints retain both `scope="iteration"` and `scope="task"`, including optional `kind`; both scopes apply. Raw Task queries and `task show` do not include iteration constraints. Re-read context after a constraint change, and resolve conflicts before execution.
+  Before starting or resuming a selected Task, read `task context --no-history`. Its essential constraints retain both `scope="iteration"` and `scope="task"`, including optional `kind`; both scopes apply. A compact result marked `context_complete="false"` is not sufficient to proceed; run the supplied full-context command. Raw Task queries and `task show` do not include iteration constraints. Re-read context after a constraint change, and resolve conflicts before execution.
 
 - **Plumbing & Governance Operations**:
   - `task update` (Raw XML state machine update), `task review` (Review gate submission), `task add`, `task revise`, `task split`
   - `requirement propose`, `change propose`, `change apply`
   - `backlog add`, `backlog list`, `backlog record`, `backlog records`, `backlog schedule`, `backlog complete`, `backlog cancel`
   - `append`, `transaction apply`
+
+  Replanning supports atomic multi-task proposals and dispositions. Terminal
+  dispositions reject unresolved active findings; explicit recovery of stranded
+  historical findings during replanning retains an audit trail. Use sanitized
+  summaries and necessary declared aliases rather than private issue-source
+  identifiers or raw reports.
 
   `task revise --add-scope` preserves repositories/exclusions and deduplicates includes; `--add-dependency` resolves document or cross-iteration project scope. `transaction apply --dry-run` validates without publishing and labels its preview. `task quick --dry-run --format xml` returns a labeled canonical task-add request for inspection/replay. Finish can leave earlier transitions committed if a later step fails; its partial receipt and nonzero exit identify that state, and review gates still apply.
 

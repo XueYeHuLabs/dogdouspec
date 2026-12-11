@@ -435,7 +435,9 @@ public static class ProgressionEngine
                 taskReason,
                 requiredRole,
                 blockingReasons,
-                isActionable));
+                isActionable,
+                !TaskDependencyGate.IsTerminalStatus(status) && records.Any(r => (string?)r.Attribute("kind") == "completion"),
+                (string?)taskEl.Attribute("updated_at")));
         }
 
         // Fail-closed if structural dependency errors exist

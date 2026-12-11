@@ -274,6 +274,9 @@ public static class TemplateCatalog
             return message;
         }
 
-        return $"{message}\nExpected XML shape ({descriptor.Name}):\n{descriptor.MinimalShape}\n(Inspect full template: dogdouspec template show --name {descriptor.Name})";
+        var order = descriptor.Name == "iteration.confirmation"
+            ? "\nAccepted confirmation request child order: summary, new_design_decision, requirements, questions, design, acceptance, rationale. Optional children may be omitted; rationale follows acceptance and is required for waivers."
+            : string.Empty;
+        return $"{message}{order}\nExpected XML shape ({descriptor.Name}):\n{descriptor.MinimalShape}\n(Inspect full template: dogdouspec template show --name {descriptor.Name})";
     }
 }

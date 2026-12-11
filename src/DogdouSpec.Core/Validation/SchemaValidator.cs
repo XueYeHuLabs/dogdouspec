@@ -4,6 +4,7 @@ using System.Xml.Schema;
 using DogdouSpec.Core.Diagnostics;
 using DogdouSpec.Core.Resources;
 using DogdouSpec.Core.Security;
+using DogdouSpec.Core.Time;
 using DogdouSpec.Core.Workspace;
 
 namespace DogdouSpec.Core.Validation;
@@ -97,7 +98,9 @@ public static class SchemaValidator
         string workspaceRoot,
         string? iterationId = null,
         string? relativeDocumentPath = null,
-        string version = "1.0")
+        string version = "1.0",
+        int? staleDays = null,
+        IClock? clock = null)
     {
         var scope = !string.IsNullOrWhiteSpace(relativeDocumentPath)
             ? "document"
@@ -187,6 +190,7 @@ public static class SchemaValidator
 
             var allDiagnostics = new List<Diagnostic>(targetScopeDiagnostics);
             allDiagnostics.AddRange(semanticDiagnostics);
+            allDiagnostics.AddRange(GovernanceAdvisories.Inspect(index, staleDays: staleDays, clock: clock));
 
             var sortedAllDiagnostics = SortDiagnostics(allDiagnostics);
             var overallValid = !sortedAllDiagnostics.Any(d => d.Severity == "error");
@@ -294,6 +298,7 @@ public static class SchemaValidator
 
             var allDiagnostics = new List<Diagnostic>(targetScopeDiagnostics);
             allDiagnostics.AddRange(semanticDiagnostics);
+            allDiagnostics.AddRange(GovernanceAdvisories.Inspect(index, iterationId, relativeDocumentPath, staleDays, clock));
 
             var sortedAllDiagnostics = SortDiagnostics(allDiagnostics);
             var overallValid = !sortedAllDiagnostics.Any(d => d.Severity == "error");
@@ -540,16 +545,17 @@ public static class SchemaValidator
         {
             if (prospectiveMap.TryGetValue(exDoc.RelativePath, out var prospectiveItem))
             {
-                // Validate expected revision if specified
-                if (prospectiveItem.Doc.ExpectedRevision.HasValue)
+                // Existing task history must be checked even without a revision precondition.
+                if (prospectiveItem.Doc.ExpectedRevision.HasValue || prospectiveItem.XDoc.Root?.Name == "tasks")
                 {
                     try
                     {
                         using var s = File.OpenRead(exDoc.FullPath);
                         using var r = SecureXmlReaderFactory.CreateReader(s);
                         var curXDoc = XDocument.Load(r);
+                        diagnostics.AddRange(GovernanceAdvisories.ValidateNewTaskRecords(curXDoc, prospectiveItem.XDoc, exDoc.RelativePath));
                         var curRevStr = curXDoc.Root?.Attribute("revision")?.Value;
-                        if (int.TryParse(curRevStr, System.Globalization.CultureInfo.InvariantCulture, out var curRev))
+                        if (prospectiveItem.Doc.ExpectedRevision.HasValue && int.TryParse(curRevStr, System.Globalization.CultureInfo.InvariantCulture, out var curRev))
                         {
                             if (curRev != prospectiveItem.Doc.ExpectedRevision.Value)
                             {
@@ -605,6 +611,7 @@ public static class SchemaValidator
         // Add remaining prospective documents (new additions)
         foreach (var remaining in prospectiveMap.Values)
         {
+            diagnostics.AddRange(GovernanceAdvisories.ValidateNewTaskRecords(null, remaining.XDoc, remaining.ManagedDoc.RelativePath));
             combinedList.Add((remaining.ManagedDoc, remaining.XDoc));
         }
 

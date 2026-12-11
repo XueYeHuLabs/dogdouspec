@@ -238,6 +238,7 @@
     <xs:attribute name="action" type="ConfirmationActionType" use="required"/>
     <xs:attribute name="decision" type="TokenKeyType" use="required"/>
     <xs:attribute name="actor" type="TokenValueType" use="required"/>
+    <xs:attribute name="recorded_by" type="TokenValueType" use="optional"/>
     <xs:attribute name="decided_at" type="xs:dateTime" use="required"/>
   </xs:complexType>
 

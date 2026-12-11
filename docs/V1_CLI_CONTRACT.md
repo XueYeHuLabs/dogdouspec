@@ -29,6 +29,12 @@ uses the current implementation and embedded guidance. From the working
 directory, workspace commands walk ancestors to the nearest `.dogdouspec`
 directory. `--workspace-root` overrides discovery and must name that exact
 directory or its parent project directory.
+Successful implicitly addressed commands emit a warning on stderr when the
+selected checkout has a Git metadata file instead of a directory. Set the
+optional local `DOGDOUSPEC_HOME_WORKSPACE` environment variable to receive an
+advisory when implicit selection differs from the intended home. Neither
+advisory redirects a command or inspects Git remote configuration. Use an
+explicit `--workspace-root` to address an intentionally selected workspace.
 
 Managed workspace document paths in commands and results are normalized `/`
 separated paths relative to `.dogdouspec`:
@@ -176,13 +182,13 @@ their normal diagnostic exit codes.
 
 `task context` produces a deterministic, bounded XML or human view for starting or resuming work without loading transient external reports. The Skill requires this read before execution of each selected or resumed Task; use `--no-history` when supplemental records are unnecessary:
 - **Essential Context (Non-truncatable)**: Always contains task identity, objectives, rationale, scope, constraints, origin requirements with key points, acceptance criteria, dependency statuses, active blockers/findings, latest status records, and progression assessment (action category, reason code, recommended/permitted/prohibited actions, and authority boundaries). Constraints are emitted in document order, iteration constraints first (`scope="iteration"` from `spec.xml`), then Task constraints (`scope="task"`), retaining IDs, text, and optional `kind`. Both scopes apply with no implicit override or deduplication. Raw Task queries and `task show` expose only Task-local data and cannot replace this context read.
-- **Fail-Closed Limit Enforcement**: If Essential Context alone exceeds `--max-bytes` (default: 32,768), the command refuses to truncate and fails closed with `LIMIT_EXCEEDED` (exit code 7).
+- **Bounded Blocker Detail**: If Essential Context alone exceeds `--max-bytes` (default: 32,768), the command attempts a compact blocker detail projection. It retains constraints, scope, authority and progression facts, labels the result `context_complete="false"`, reports total and omitted blocker counts, and supplies an exact full-context command. This result is not sufficient to authorize execution. If even this view does not fit, it fails closed with `LIMIT_EXCEEDED` (exit code 7) and an explicit retry command.
 - **Greedy Supplemental Budgeting**: Historical execution records are budgeted greedily into the remaining byte limit; omitted records are reported with `truncated="true"`, `omitted_records="<N>"`, and a copy-pasteable follow-up XPath locator.
 - **Read-Drift Protection**: Verifies snapshot consistency between `tasks.xml` and `spec.xml`, retrying bounded transient drift and failing closed on persistent conflict.
 
 Re-read context after a constraint change. Resolve conflicting constraints before
-execution; if essential context exceeds the limit, increase `--max-bytes`
-instead of bypassing the failed context query.
+execution; if essential context exceeds the limit or is marked incomplete, use
+the supplied full-context command instead of bypassing the required context read.
 
 ### 2.1.3 Bounded history and structured check authoring
 
@@ -203,6 +209,25 @@ This read never replaces effective `task context` before execution.
 (default record summary). Any check flag requires result; exit code requires a
 command. The flags create the existing checks/check structure and `--covers`
 retains criterion links. They do not pass acceptance or supply review approval.
+Successful `task record` and `task block` results use `command="task record"`
+and `command="task block"`, respectively, and include the created record or
+blocker finding as `<record id="..." task="..." document="..." />`.
+For `task record`, `--recorded-by` declares an optional recorder alias
+separate from `--actor`; it is not authenticated identity and is never inferred
+from an operating-system account. Confirmation requests accept an optional
+`recorded_by` attribute retained in history and checked on replay.
+
+Only findings and questions have an active record status; only active findings
+block task completion and iteration continuation. Evidence, attempts,
+discussions and handoffs should be informational; a resolution may be recorded
+as resolved. Use explicit finding IDs with `task record --kind resolution
+--resolve ID ... --summary ...` to resolve reviewed findings in one operation
+instead of closing findings based solely on age. Historical active records
+without finding/question semantics remain readable and produce validation
+advisories. A nonterminal task with completion history produces an advisory in
+`validate` and `task next`; both commands accept a positive `--stale-days N`
+threshold to warn about nonterminal tasks whose committed activity timestamp
+is at least N days old. Evidence and inactivity alone never change task lifecycle.
 Task add/update/revise/review reject new timestamps beyond current UTC plus five
 minutes, allowing continuation at already-committed legacy future metadata.
 Generated task operations clamp to committed create/update time. Verified
@@ -948,6 +973,56 @@ dogdouspec change apply `
 
 1. `change propose`: A recovery-backed multi-document mutation across `spec.xml` and `tasks.xml`, valid only while the iteration is `active`. It requires at least one active `finding` record, freezes target tasks to `blocked`, persists each freeze reason, and adds proposed requirements to `spec.xml`. The first finding task receives a deterministic receipt containing the change summary and a canonical-request `request-sha256` fingerprint. An identical immediate replay returns `already_applied`; any semantic payload difference or later revision drift fails.
 2. `change apply`: Applied during iteration `status="replanning"`. It must resolve a finding, dispose a task, or add a successor (no-op requests fail); it resolves active finding records, persists every disposition rationale, sets terminal task dispositions (`superseded`/`transferred`/`cancelled`), adds successor tasks, and appends one deterministic receipt with the canonical-request fingerprint. Fails with `CHANGE_APPLICATION_INVALID` (exit 4) if iteration status is not `replanning`.
+
+Change proposals and applications support multiple task owners in a single
+atomic request. Terminal dispositions through change application, task update or split reject
+remaining active findings and identify them. Resolve findings explicitly before
+or in the same disposition request. A change application may dispose multiple
+tasks and add successors atomically; each receipt owner has a deterministic
+owner-local operation ID, while the primary receipt identifies the complete
+request. During replanning, `change apply` may explicitly resolve a stranded
+active finding on an already superseded, cancelled or transferred task; it
+preserves the terminal task's metadata and appends a cited resolution record.
+It cannot reopen a terminal task. Continuation readiness and confirmation both
+check active findings, including findings on terminal tasks.
+
+The confirmation request template lists all optional sections in the accepted
+order: summary, new_design_decision, requirements, questions, design,
+acceptance, rationale. Include only sections relevant to the action. Rationale
+must follow acceptance in requests and is mandatory for waivers. Persisted
+confirmation history has its own canonical ordering; it is not a request.
+
+#### Atomic cross-iteration transfer
+
+`task transfer --iteration FROM --task ID --to-iteration TO
+--expected-revision N --expected-to-revision M --successor-title TITLE
+--summary REASON [--carry-findings] [--origin REQUIREMENT ...]
+[--successor-id ID] [--operation-id ID] [--actor ALIAS] [--recorded-by ALIAS]
+[--dry-run]` creates a pending successor
+and marks the original transferred in one revision-checked recovery-backed
+transaction. Explicit destination origins must be approved; otherwise the task
+supports its destination iteration. Scope, constraints, prerequisite references
+and acceptance criteria are carried, with fresh IDs for owned criteria and
+constraints. Dependency relations are preserved and scopes are narrowed relative
+to the destination document and iteration. Objective, rationale and agent are
+carried. Task context is replaced with the transfer summary; source key points
+and design snapshots are not copied. Review configuration is carried, but
+acceptance results and review submissions are not carried.
+Active findings require explicit `--carry-findings`: each is re-recorded with a
+project-scoped citation and the original is marked superseded, not resolved.
+Carried options receive deterministic fresh IDs. `--recorded-by` must be a token
+and is stored on both handoff records. Carried findings retain their original
+recorder when present, otherwise they use the transfer recorder. Recorder intent
+is included in replay checks. Duplicate origin IDs are ignored consistently.
+Both tasks retain handoff history. Provide stable operation and successor IDs
+for immediate replay. Dry-run validates both prospective documents without
+publishing them.
+
+The mutation envelope returns one `<record>` entry per created record, in this
+order: `OPERATION-successor-receipt` on the successor task,
+`OPERATION-receipt` on the source task, then `OPERATION-finding-N` on the
+successor for each carried finding (one-based source order). Preview, commit and
+replay return the same IDs, task IDs and document paths.
 
 `request-sha256` is an idempotency fingerprint over canonical request XML. It does not provide a signature, authenticity guarantee, or evidence integrity claim.
 

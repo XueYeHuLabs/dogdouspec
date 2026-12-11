@@ -64,6 +64,20 @@ public sealed class ResourceCatalogTests
     }
 
     [TestMethod]
+    public void ConfirmationTemplateShowsAllOptionalChildrenInRequestOrder()
+    {
+        var text = EmbeddedResources.GetTemplateText("iteration.confirmation")!;
+        int previous = -1;
+        foreach (var child in new[] { "<summary>", "<new_design_decision ", "<requirements>", "<questions>", "<design>", "<acceptance>", "<rationale>Explain the waiver" })
+        {
+            int index = text.IndexOf(child, StringComparison.Ordinal);
+            Assert.IsTrue(index > previous, child);
+            previous = index;
+        }
+        StringAssert.Contains(text, "recorded_by");
+    }
+
+    [TestMethod]
     public void GetSchema_UnknownName_ReturnsNull()
     {
         var bytes = EmbeddedResources.GetSchemaBytes("non_existent_schema", "1.0");

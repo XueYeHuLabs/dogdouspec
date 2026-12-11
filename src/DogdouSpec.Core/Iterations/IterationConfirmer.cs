@@ -9,6 +9,7 @@ using DogdouSpec.Core.Formatting;
 using DogdouSpec.Core.Resources;
 using DogdouSpec.Core.Security;
 using DogdouSpec.Core.Serialization;
+using DogdouSpec.Core.Tasks;
 using DogdouSpec.Core.Time;
 using DogdouSpec.Core.Transactions;
 using DogdouSpec.Core.Validation;
@@ -79,7 +80,7 @@ public static class IterationConfirmer
                 var code = DiagnosticCodes.SchemaValidationError;
 
                 var diag = args.Severity == XmlSeverityType.Error
-                    ? Diagnostic.Error(code, args.Message, null, line, col)
+                    ? Diagnostic.Error(code, TemplateCatalog.EnrichDiagnosticWithExpectedShape(args.Message, "iteration-confirmation"), null, line, col)
                     : Diagnostic.Warning(code, args.Message, null, line, col);
 
                 schemaDiagnostics.Add(diag);
@@ -160,6 +161,7 @@ public static class IterationConfirmer
         }
 
         var actor = reqRoot.Attribute("actor")?.Value ?? string.Empty;
+        var recordedBy = reqRoot.Attribute("recorded_by")?.Value;
         if (string.IsNullOrWhiteSpace(actor))
         {
             return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, "actor attribute cannot be empty.") });
@@ -379,6 +381,7 @@ public static class IterationConfirmer
             bool match = true;
             if (!string.Equals(existingConfWithId.Attribute("action")?.Value, action, StringComparison.Ordinal) ||
                 !string.Equals(existingConfWithId.Attribute("actor")?.Value, actor, StringComparison.Ordinal) ||
+                !string.Equals(existingConfWithId.Attribute("recorded_by")?.Value, recordedBy, StringComparison.Ordinal) ||
                 !string.Equals(existingConfWithId.Attribute("decided_at")?.Value, decidedAtRaw, StringComparison.Ordinal) ||
                 !string.Equals(existingConfWithId.Attribute("decision")?.Value, "accepted", StringComparison.Ordinal))
             {
@@ -918,15 +921,12 @@ public static class IterationConfirmer
             var tasks = tasksRoot.Descendants("task").ToList();
             foreach (var task in tasks)
             {
-                var records = task.Element("records")?.Elements("record") ?? Enumerable.Empty<XElement>();
-                var activeFinding = records.FirstOrDefault(r =>
-                    string.Equals(r.Attribute("kind")?.Value, "finding", StringComparison.Ordinal) &&
-                    string.Equals(r.Attribute("status")?.Value, "active", StringComparison.Ordinal));
+                var activeFinding = TaskFindingPolicy.ActiveFindings(task).FirstOrDefault();
                 if (activeFinding != null)
                 {
                     return (false, null, new[] { Diagnostic.Error(
                         DiagnosticCodes.IterationCompletionPredicateFailed,
-                        $"Iteration cannot continue while active change findings remain in task '{task.Attribute("id")?.Value}'. Active findings must be resolved or superseded before continuing.",
+                        $"Iteration cannot continue while active change findings remain in task '{task.Attribute("id")?.Value}' (finding '{activeFinding.Attribute("id")?.Value}'). Explicitly resolve findings before continuing; use change apply during replanning.",
                         normTasksDocPath) });
                 }
             }
@@ -1062,6 +1062,14 @@ public static class IterationConfirmer
                     $"Iteration completion requires all tasks to be terminal, but task '{nonTerminalTasks[0].Attribute("id")?.Value}' has status '{nonTerminalTasks[0].Attribute("status")?.Value}'.") });
             }
 
+            var activeFinding = tasks.SelectMany(TaskFindingPolicy.ActiveFindings).FirstOrDefault();
+            if (activeFinding != null)
+            {
+                return (false, null, new[] { Diagnostic.Error(
+                    DiagnosticCodes.IterationCompletionPredicateFailed,
+                    $"Active finding '{(string?)activeFinding.Attribute("id")}' blocks iteration completion.", normTasksDocPath) });
+            }
+
             // Done tasks terminal predicates
             var doneTasks = tasks.Where(t => string.Equals(t.Attribute("status")?.Value, "done", StringComparison.Ordinal)).ToList();
             foreach (var task in doneTasks)
@@ -1081,16 +1089,6 @@ public static class IterationConfirmer
                     return (false, null, new[] { Diagnostic.Error(
                         DiagnosticCodes.IterationCompletionPredicateFailed,
                         $"Task '{taskId}' is done but lacks a completion record.") });
-                }
-
-                var hasActiveFinding = records.Any(r =>
-                    string.Equals(r.Attribute("kind")?.Value, "finding", StringComparison.Ordinal) &&
-                    string.Equals(r.Attribute("status")?.Value, "active", StringComparison.Ordinal));
-                if (hasActiveFinding)
-                {
-                    return (false, null, new[] { Diagnostic.Error(
-                        DiagnosticCodes.IterationCompletionPredicateFailed,
-                        $"Task '{taskId}' has an active finding record blocking completion.") });
                 }
 
                 var criteria = task.Element("acceptance")?.Elements("criterion") ?? Enumerable.Empty<XElement>();
@@ -1331,6 +1329,7 @@ public static class IterationConfirmer
             new XAttribute("action", action),
             new XAttribute("decision", "accepted"),
             new XAttribute("actor", actor),
+            recordedBy == null ? null : new XAttribute("recorded_by", recordedBy),
             new XAttribute("decided_at", decidedAtRaw),
             new XElement("summary", summary));
 

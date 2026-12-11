@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<tasks id="20261211-tasks-governance-workflow-repairs" iteration="20261211-governance-workflow-repairs" schema_version="1.0" revision="10">
+  <index>
+    <summary>Tasks for iteration 20261211-governance-workflow-repairs.</summary>
+    <term key="iteration" value="20261211-governance-workflow-repairs" />
+  </index>
+  <task id="20261211-task-workflow-repairs" status="done" created_at="2026-12-11T01:28:03Z" updated_at="2026-12-11T01:53:43Z" started_at="2026-12-11T01:28:03Z" completed_at="2026-12-11T01:53:43Z">
+    <index>
+      <summary>Implement and verify governance workflow repairs</summary>
+      <term key="kind" value="quick" />
+    </index>
+    <title>Implement and verify governance workflow repairs</title>
+    <objective>The approved workflow repairs have sanitized regression tests, aligned guidance and a clean full build.</objective>
+    <rationale>Prevent unrecoverable workflow state and improve safe local usability.</rationale>
+    <scope>
+      <repository path=".">
+        <include path="src/**" />
+        <include path="tests/**" />
+        <include path="templates/**" />
+        <include path="schemas/**" />
+        <include path="docs/**" />
+        <include path=".agents/skills/dogdouspec/**" />
+        <include path="AGENTS.md" />
+        <include path="README.md" />
+      </repository>
+    </scope>
+    <origin>
+      <ref scope="iteration" target="20261211-req-workflow-repairs" relation="implements" />
+    </origin>
+    <constraints>
+      <constraint id="20261211T012803Z-con-84369ffebcec4e62b2526758cfc8aaa8">Use only synthetic fixture data and generic source descriptions. Do not retain external repository names, account names, personal identifiers, paths, or raw issue reports.</constraint>
+    </constraints>
+    <acceptance>
+      <criterion id="20261211-task-workflow-repairs-done" status="passed">The approved workflow repairs have sanitized regression tests, aligned guidance and a clean full build.</criterion>
+    </acceptance>
+    <context>
+      <summary>Prevent unrecoverable workflow state and improve safe local usability.</summary>
+    </context>
+    <records>
+      <record id="20261211T012803Z-task-add-workflow-repairs-receipt" kind="discussion" status="informational" created_at="2026-12-11T01:28:03Z" actor="quick-task" operation_id="20261211T012803Z-task-add-workflow-repairs">
+        <index>
+          <summary>Task addition receipt.</summary>
+          <term key="request-sha256" value="b0a460f0e1c9e3dc597f032ca531fe8b0ac83409736c915069a10589395238e2" />
+        </index>
+        <summary>Task addition receipt.</summary>
+      </record>
+      <record id="20261211T012803Z-record-revise-2ae168e0d9b049acbc9ab5fac1ffd1f9" kind="decision" status="informational" created_at="2026-12-11T01:28:03Z" actor="agent" operation_id="20261211T012803Z-taskrev-b95fe941d4fc46739745447005703d3c">
+        <summary>Record data minimization constraint.</summary>
+      </record>
+      <record id="20261211T012803Z-taskrev-b95fe941d4fc46739745447005703d3c-receipt" kind="discussion" status="informational" created_at="2026-12-11T01:28:03Z" actor="agent" operation_id="20261211T012803Z-taskrev-b95fe941d4fc46739745447005703d3c">
+        <index>
+          <summary>Task revision receipt.</summary>
+          <term key="request-sha256" value="718be4de6417bbf049b7040b884cd22a13e783c8979e47a32342a338a979afb2" />
+        </index>
+        <summary>Task revision receipt.</summary>
+      </record>
+      <record id="20261211T012803Z-record-start-d057c6ed67ea4ed8bcc441e28a0d5467" kind="start" status="informational" created_at="2026-12-11T01:28:03Z" actor="agent" operation_id="20261211T012803Z-taskstart-ff0bd57580c24011845c2959f81e85fa">
+        <summary>Started task 20261211-task-workflow-repairs.</summary>
+      </record>
+      <record id="20261211T015204Z-record-revise-22541bcfb4c2476e8d520d7dac28eb17" kind="decision" status="informational" created_at="2026-12-11T01:52:04Z" actor="agent" operation_id="20261211T015204Z-taskrev-6acc34cf53a04d5fa914a205c8b35239">
+        <summary>Align entry-point documentation with the verified workflow commands and context safeguards.</summary>
+      </record>
+      <record id="20261211T015204Z-taskrev-6acc34cf53a04d5fa914a205c8b35239-receipt" kind="discussion" status="informational" created_at="2026-12-11T01:52:04Z" actor="agent" operation_id="20261211T015204Z-taskrev-6acc34cf53a04d5fa914a205c8b35239">
+        <index>
+          <summary>Task revision receipt.</summary>
+          <term key="request-sha256" value="90462dd0eb8c5bff3b1ab94b38db16fa82aacfd8292827afa6100cad7e7dc77e" />
+        </index>
+        <summary>Task revision receipt.</summary>
+      </record>
+      <record id="20261211T015341Z-record-verification-8abf4196978d4eb3a6cd8377a48afc91" kind="verification" status="informational" created_at="2026-12-11T01:53:41Z" actor="agent" operation_id="20261211T015341Z-taskrecord-84a1a32fa24d47b8beeea38a3351000e">
+      <summary>Implemented terminal disposition guards and recovery, multi-owner proposal/application, atomic transfer, readiness consistency, bounded context, recorder provenance, record receipts, status rules and advisories. Aligned schemas, templates, and sanitized guidance. Full Debug build passed with 0 warnings and 0 errors; 682 Core and 357 CLI tests passed.</summary>
+<checks>
+          <check kind="command" result="passed" command=".\build.cmd" exit_code="0">
+            <summary>Implemented terminal disposition guards and recovery, multi-owner proposal/application, atomic transfer, readiness consistency, bounded context, recorder provenance, record receipts, status rules and advisories. Aligned schemas, templates, and sanitized guidance. Full Debug build passed with 0 warnings and 0 errors; 682 Core and 357 CLI tests passed.</summary>
+          </check>
+        </checks>      <covers>
+          <ref scope="document" target="20261211-task-workflow-repairs-done" relation="covers" />
+        </covers>
+    </record>
+      <record id="20261211T015342Z-record-verification-0273ad75c7fa4bbe8e04c3aae4fd71a8" kind="verification" status="informational" created_at="2026-12-11T01:53:42Z" actor="agent" operation_id="20261211T015342Z-taskrecord-20c46bca42e647eaa5d223071def183b">
+        <summary>A real process in a dedicated Windows code page 936 console returned redirected task-record XML that decoded strictly as UTF-8 and preserved non-ASCII text. Schema copies were synchronized through the candidate CLI, and the complete managed workspace passed schema and semantic validation. Added content was scanned for private source identifiers and repository URLs; no matches were found.</summary>
+        <checks>
+          <check kind="encoding-smoke" result="passed">
+            <summary>Strict UTF-8 byte and Unicode round-trip check passed.</summary>
+          </check>
+        </checks>
+      </record>
+      <record id="20261211T015343Z-record-verify-38e55589a7674db6be770be2f519412d" kind="verification" status="informational" created_at="2026-12-11T01:53:43Z" actor="agent" operation_id="20261211T015343Z-taskverify-d39f7c4eaf9641159a5efa50e51cd44b">
+        <summary>Verified task 20261211-task-workflow-repairs.</summary>
+        <covers>
+          <ref scope="document" target="20261211-task-workflow-repairs-done" relation="covers" />
+        </covers>
+      </record>
+      <record id="20261211T015343Z-record-complete-b1d668c110c44969a88e311718eb7668" kind="completion" status="informational" created_at="2026-12-11T01:53:43Z" actor="agent" operation_id="20261211T015343Z-taskcomplete-49249bbacc064989984d304eb237168b">
+        <summary>Implementation and complete verification passed; source examples and governance records were sanitized. Final product acceptance remains with the owner.</summary>
+        <covers>
+          <ref scope="document" target="20261211-task-workflow-repairs-done" relation="covers" />
+        </covers>
+      </record>
+      <record id="20261211T052747Z-record-discussion-ba5e83d98976447db47f37bf2515aee4" kind="discussion" status="informational" created_at="2026-12-11T05:27:47Z" actor="agent" recorded_by="reviewer" operation_id="20261211T052747Z-taskrecord-1d9382ff7e6e4c0cbbe67b2196b98211">
+        <summary>Completed two-round independent review-fix loop covering confirmation template design decision status, carried finding option ID regeneration, single-document XML stderr merging and parsed option selection, multi-separator and nested checkout path normalization, revisionless prospective active-record enforcement, scoped clock-injected task next advisories, transfer dependency scope/relation preservation and recorder attribution, compact blocker summary handling, completion active-finding consistency, task block receipt output, and redirected UTF-8 stdin/stdout regression tests. Full build passed with 0 warnings and 0 errors (691 Core and 382 CLI tests passed); Skill baseline synchronized.</summary>
+      </record>
+    </records>
+  </task>
+</tasks>

@@ -100,11 +100,13 @@ DogdouSpec replaces unstructured markdown tracking with **schema-validated XML a
 2. **Never Edit Managed XML Directly**: Never edit, write, or copy `.dogdouspec/*.xml` using text editors or scripts. All mutations must pass through the public CLI (`task update`, `task review`, `task add`, `task revise`, `task split`, `requirement propose`, `change propose`, `change apply`, `append`, `transaction apply`, `iteration confirm`).
 3. **Two-Phase Query Pattern**: Query compact indexes first (`ds:filter`), then read `task context --no-history` for the selected task before execution, including both iteration and task constraints. Load additional Task details only as needed. Never load whole task graphs into context.
 4. **Exact Revisions & Post-Mutation Re-Query**: Always pass exact expected revisions to mutating commands. After each mutation, validate the workspace with `dogdouspec validate` and re-query target documents.
+   Workspace validation covers managed XML, not external Markdown records or test artifacts. Run their own checks when changing such files; an unrelated XML validation is not evidence for those changes.
 5. **Respect Authority Boundaries**: Technical task automation never auto-completes product requirements, design decisions, acceptance criteria, or iterations. Stop and prompt the owner when product decisions are needed.
-6. **Terminal Task Immutability**: Tasks in `done`, `transferred`, `superseded`, or `cancelled` statuses are immutable; low-level edits and execution transitions fail with `TASK_IMMUTABLE`. Only append-only informational records may be added.
+6. **Terminal Task Immutability**: Tasks in `done`, `transferred`, `superseded`, or `cancelled` statuses are immutable; low-level edits and execution transitions fail with `TASK_IMMUTABLE`. Disposition commands reject unresolved active findings. During replanning only, explicit `change apply` resolution of a stranded finding on a non-done terminal task preserves task metadata and appends cited resolution history.
 7. **Replanning Execution Freeze**: When an iteration is in `status="replanning"`, task execution transitions (`start`, `resume`, `verify`, `complete`) fail closed with `ITERATION_REPLANNING_EXECUTION_FROZEN`. Technical planning helpers (`task add`, `task split`, `change apply`) and terminal dispositions remain enabled.
 8. **Semantic Agent Results Are Iteration State**: Persist implementation summaries, changed files or commits, commands and exit codes, review disposition, findings, risks, blockers, and handoff instructions in the relevant `tasks.xml` Task records. Do not create a durable agent-report ledger or depend on `.agents/work-results/` for recovery.
 9. **Raw Output Is Transient by Default**: Worker JSON/Markdown, raw prompts, chat transcripts, mutation request XML, and provider telemetry are transport or diagnostic material, not governed state. Large traces, dumps, packages, screenshots, or complete logs may remain in repository-approved artifact storage, but the Task record must preserve the semantic outcome and any required locator or digest.
+   Minimize recorded data: use sanitized descriptions and synthetic identifiers for external issue sources, examples and test fixtures; do not persist private repository URLs, account names, personal paths, secrets or raw reports where unnecessary. Optional recorder attribution is caller-declared, not authenticated or inferred from local account details.
 10. **Checkpoint Authoritative State**: In a Git-backed Mode B workspace, validate and checkpoint managed `.dogdouspec/` documents at material lifecycle, review, handoff, external-blocker, and release boundaries. Ignore only `.dogdouspec/_tmp/`. Never stage, commit, or push without user or repository authority; if authority is absent, report the workspace as locally durable but not transport-ready and list the uncheckpointed files.
 
 ---
@@ -176,6 +178,10 @@ dogdouspec task context --task "<TASK_ID>" --iteration "<ITERATION_ID>" --no-his
 ```
 
 This essential view includes constraints from `spec.xml` with `scope="iteration"` and from the Task with `scope="task"`, preserving optional `kind`. Both scopes apply; task constraints do not override iteration constraints. Resolve conflicting constraints before execution through the appropriate technical or owner decision path. `--no-history` omits supplemental history, never effective constraints. If essential context exceeds the byte limit, increase `--max-bytes`; do not bypass a failed context query with a raw Task read.
+
+If the result is marked `context_complete="false"`, its blocker detail is
+compact and it is not sufficient to proceed. Run the provided full-context
+command and read all effective constraints and blocker details first.
 
 When additional Task details or history are needed, query them separately:
 

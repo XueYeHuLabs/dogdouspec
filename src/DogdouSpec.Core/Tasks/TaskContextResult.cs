@@ -57,7 +57,11 @@ public sealed class TaskContextResult
     public IReadOnlyList<TaskContextConstraint> Constraints { get; init; } = Array.Empty<TaskContextConstraint>();
     public IReadOnlyList<TaskContextRequirement> OriginRequirements { get; init; } = Array.Empty<TaskContextRequirement>();
     public IReadOnlyList<(string Id, string Status, string Text)> AcceptanceCriteria { get; init; } = Array.Empty<(string, string, string)>();
-    public IReadOnlyList<TaskBlockerItem> ActiveBlockers { get; init; } = Array.Empty<TaskBlockerItem>();
+    public IReadOnlyList<TaskBlockerItem> ActiveBlockers { get; set; } = Array.Empty<TaskBlockerItem>();
+    public bool CompactBlockers { get; set; }
+    public int TotalBlockers { get; set; }
+    public int DueBlockers { get; set; }
+    public string? FullContextCommand { get; set; }
     public IReadOnlyList<XElement> LatestStatusRecords { get; init; } = Array.Empty<XElement>();
     public XElement? ReviewSummary { get; init; }
 
@@ -108,6 +112,8 @@ public sealed class TaskContextResult
             writer.WriteAttributeString("total_bytes", TotalBytes.ToString(CultureInfo.InvariantCulture));
             writer.WriteAttributeString("truncated", Truncated ? "true" : "false");
             writer.WriteAttributeString("omitted_records", OmittedRecords.ToString(CultureInfo.InvariantCulture));
+            if (CompactBlockers)
+                writer.WriteAttributeString("context_complete", "false");
 
             // Essential
             writer.WriteStartElement("essential");
@@ -192,8 +198,13 @@ public sealed class TaskContextResult
             }
 
             writer.WriteStartElement("blockers");
-            writer.WriteAttributeString("total", ActiveBlockers.Count.ToString(CultureInfo.InvariantCulture));
-            writer.WriteAttributeString("due_count", ActiveBlockers.Count(b => b.IsDue).ToString(CultureInfo.InvariantCulture));
+            writer.WriteAttributeString("total", (CompactBlockers ? TotalBlockers : ActiveBlockers.Count).ToString(CultureInfo.InvariantCulture));
+            writer.WriteAttributeString("due_count", (CompactBlockers ? DueBlockers : ActiveBlockers.Count(b => b.IsDue)).ToString(CultureInfo.InvariantCulture));
+            if (CompactBlockers)
+            {
+                writer.WriteAttributeString("detail", "compact");
+                writer.WriteAttributeString("omitted", (TotalBlockers - ActiveBlockers.Count).ToString(CultureInfo.InvariantCulture));
+            }
             foreach (var b in ActiveBlockers)
             {
                 writer.WriteStartElement("blocker");
@@ -202,6 +213,12 @@ public sealed class TaskContextResult
                     writer.WriteAttributeString("finding_id", b.FindingId);
                 }
                 writer.WriteAttributeString("kind", b.Kind);
+                if (CompactBlockers)
+                {
+                    writer.WriteElementString("summary", CompactSummary(b.Summary));
+                    writer.WriteEndElement();
+                    continue;
+                }
                 writer.WriteAttributeString("owner", b.Owner);
                 writer.WriteAttributeString("review_at", b.ReviewAt);
                 writer.WriteAttributeString("due_status", b.DueStatus);
@@ -216,6 +233,11 @@ public sealed class TaskContextResult
                     writer.WriteElementString("next_action", b.NextAction);
                 }
                 writer.WriteEndElement(); // </blocker>
+            }
+            if (CompactBlockers)
+            {
+                writer.WriteElementString("warning", "Incomplete blocker details; do not execute until full context has been read.");
+                writer.WriteElementString("full_context_command", FullContextCommand);
             }
             writer.WriteEndElement(); // </blockers>
 
@@ -287,7 +309,7 @@ public sealed class TaskContextResult
 
             // Supplemental
             writer.WriteStartElement("supplemental");
-            writer.WriteAttributeString("truncated", Truncated ? "true" : "false");
+            writer.WriteAttributeString("truncated", OmittedRecords > 0 ? "true" : "false");
             writer.WriteAttributeString("total_records", TotalRecords.ToString(CultureInfo.InvariantCulture));
             writer.WriteAttributeString("essential_records", EssentialRecordsCount.ToString(CultureInfo.InvariantCulture));
             writer.WriteAttributeString("supplemental_candidates", SupplementalCandidatesCount.ToString(CultureInfo.InvariantCulture));
@@ -342,6 +364,8 @@ public sealed class TaskContextResult
         sb.AppendLine(CultureInfo.InvariantCulture, $"Status: {TaskStatus.ToUpperInvariant()}{agentStr}");
         sb.AppendLine(CultureInfo.InvariantCulture, $"Revisions: tasks.xml (rev {TasksRevision}), spec.xml (rev {SpecRevision})");
         sb.AppendLine(CultureInfo.InvariantCulture, $"Size: {TotalBytes:N0} / {MaxBytes:N0} bytes (Truncated: {Truncated})");
+        if (CompactBlockers)
+            sb.AppendLine(CultureInfo.InvariantCulture, $"Incomplete blocker details. Do not proceed until full context is read: {FullContextCommand}");
         sb.AppendLine();
 
         sb.AppendLine("=== Essential Context ===");
@@ -441,7 +465,16 @@ public sealed class TaskContextResult
             sb.AppendLine();
         }
 
-        if (ActiveBlockers.Count > 0)
+        if (CompactBlockers)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"Active Blockers & Findings ({TotalBlockers}, {TotalBlockers - ActiveBlockers.Count} omitted):");
+            foreach (var b in ActiveBlockers)
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  {b.FindingId ?? "(derived)"} ({b.Kind}): {CompactSummary(b.Summary)}");
+            }
+            sb.AppendLine();
+        }
+        else if (ActiveBlockers.Count > 0)
         {
             sb.AppendLine(CultureInfo.InvariantCulture, $"Active Blockers & Findings ({ActiveBlockers.Count}):");
             foreach (var b in ActiveBlockers)
@@ -527,6 +560,14 @@ public sealed class TaskContextResult
         }
 
         return sb.ToString();
+    }
+
+    private static string CompactSummary(string summary)
+    {
+        var firstLine = summary.Split('\r', '\n').Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0) ?? summary.Trim();
+        if (firstLine.Length <= 120) return firstLine;
+        int length = char.IsHighSurrogate(firstLine[119]) ? 119 : 120;
+        return firstLine[..length] + "…";
     }
 
     public string Format(OutputFormat format) =>

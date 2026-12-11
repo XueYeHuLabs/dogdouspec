@@ -30,6 +30,7 @@ public static class TaskCommand
         taskCmd.Add(BuildQuickCommand());
         taskCmd.Add(BuildReviseCommand());
         taskCmd.Add(BuildSplitCommand());
+        taskCmd.Add(TaskTransferCommand.BuildCommand());
         taskCmd.Add(BuildNextCommand());
         taskCmd.Add(BuildScopeCommand());
         taskCmd.Add(BuildReviewCommand());
@@ -1281,6 +1282,7 @@ public static class TaskCommand
         {
             Description = "Target specific task ID to assess (optional)"
         };
+        var staleDaysOption = new Option<int?>("--stale-days") { Description = "Advisory inactivity threshold in positive days" };
 
         var workspaceRootOption = new Option<string?>("--workspace-root")
         {
@@ -1296,6 +1298,7 @@ public static class TaskCommand
         nextCmd.Add(iterationOption);
         nextCmd.Add(agentOption);
         nextCmd.Add(taskOption);
+        nextCmd.Add(staleDaysOption);
         nextCmd.Add(workspaceRootOption);
         nextCmd.Add(formatOption);
 
@@ -1308,6 +1311,13 @@ public static class TaskCommand
             var formatArg = parseResult.GetValue(formatOption);
             var format = WorkspaceCommand.ResolveFormat(formatArg);
 
+            var staleDays = parseResult.GetValue(staleDaysOption);
+            if (staleDays is <= 0)
+            {
+                Console.Error.Write(new DiagnosticsEnvelope("task next", Diagnostic.Error(DiagnosticCodes.InvalidArgument,
+                    "--stale-days must be positive.")).Format(format));
+                return 2;
+            }
             var (discoverSuccess, discoveredRoot, discoverError) = WorkspaceDiscovery.FindWorkspaceRoot(
                 workspaceRoot,
                 Environment.CurrentDirectory);
@@ -1323,7 +1333,7 @@ public static class TaskCommand
                 discoveredRoot,
                 iterationId,
                 agent,
-                targetTaskId);
+                targetTaskId, staleDays);
 
             if (!success || diagnostics.Count > 0)
             {
@@ -2600,6 +2610,7 @@ public static class TaskCommand
         var coversOption = new Option<string[]>("--covers") { AllowMultipleArgumentsPerToken = true, Description = "Target criterion or entity ID(s) covered by this record" };
         var resolveOption = new Option<string[]>("--resolve") { AllowMultipleArgumentsPerToken = true, Description = "Target finding/record ID(s) resolved by this record" };
         var actorOption = new Option<string?>("--actor") { Description = "Actor recording the entry (default: agent)" };
+        var recordedByOption = new Option<string?>("--recorded-by") { Description = "Optional declared recorder alias; never inferred from the operating system" };
         var revOption = new Option<int?>("--expected-revision") { Description = "Expected revision of tasks.xml (optional)" };
         var contextOption = new Option<string?>("--context") { Description = "Context or precondition prose (automatically XML-escaped)" };
         var impactOption = new Option<string?>("--impact") { Description = "Impact prose (automatically XML-escaped)" };
@@ -2615,7 +2626,7 @@ public static class TaskCommand
         var checkKind = new Option<string?>("--check-kind") { Description = "Structured check kind (default command)" };
         var checkSummary = new Option<string?>("--check-summary") { Description = "Structured check summary (default record summary)" };
 
-        foreach (var opt in new Option[] { taskOption, kindOption, summaryOption, iterOption, statusOption, coversOption, resolveOption, actorOption, revOption, contextOption, impactOption, outcomeOption, occurredAtOption, workspaceOption, formatOption,
+        foreach (var opt in new Option[] { taskOption, kindOption, summaryOption, iterOption, statusOption, coversOption, resolveOption, actorOption, recordedByOption, revOption, contextOption, impactOption, outcomeOption, occurredAtOption, workspaceOption, formatOption,
                      checkCommand, checkResult, checkExit, checkKind, checkSummary })
             cmd.Add(opt);
 
@@ -2652,7 +2663,8 @@ public static class TaskCommand
                 outcome: parse.GetValue(outcomeOption),
                 occurredAt: parse.GetValue(occurredAtOption),
                 checks: hasCheck ? new[] { new TaskRecordCheck(parse.GetValue(checkKind) ?? "command", parse.GetValue(checkResult)!,
-                    parse.GetValue(checkSummary) ?? parse.GetValue(summaryOption)!, parse.GetValue(checkCommand), parse.GetValue(checkExit)) } : null);
+                    parse.GetValue(checkSummary) ?? parse.GetValue(summaryOption)!, parse.GetValue(checkCommand), parse.GetValue(checkExit)) } : null,
+                recordedBy: parse.GetValue(recordedByOption));
 
             if (!success || diagnostics.Count > 0 || envelope == null)
             {

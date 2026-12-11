@@ -45,10 +45,13 @@ public static class TaskRecord
         string? operationId = null,
         string? recordId = null,
         IClock? clock = null,
-        IReadOnlyList<TaskRecordCheck>? checks = null)
+        IReadOnlyList<TaskRecordCheck>? checks = null,
+        string? recordedBy = null)
     {
         clock ??= SystemClock.Instance;
         actor = string.IsNullOrWhiteSpace(actor) ? "agent" : actor.Trim();
+        if (recordedBy != null && !ProjectSemanticIndex.IsValidToken(recordedBy))
+            return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, "recorded-by must be a non-empty declared attribution token.") });
 
         if (string.IsNullOrWhiteSpace(taskId))
         {
@@ -139,6 +142,10 @@ public static class TaskRecord
             }
         }
 
+        if (resolvedStatus == "active" && normalizedKind is not ("finding" or "question"))
+            return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument,
+                "Only finding and question records may be active. Use informational for evidence and discussion; only active findings affect task gates.") });
+
         var (revOk, resolvedRev, revErr) = DocumentRevisionResolver.ResolveExpectedRevision(root, $"{resolvedIterId}/tasks.xml", expectedRevision);
         if (!revOk || revErr != null)
         {
@@ -172,6 +179,7 @@ public static class TaskRecord
         var isoTime = recordTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
         var opId = !string.IsNullOrWhiteSpace(operationId) ? operationId.Trim() : $"{recordTime:yyyyMMddTHHmmssZ}-taskrecord-{Guid.NewGuid():N}";
         var recId = !string.IsNullOrWhiteSpace(recordId) ? recordId.Trim() : $"{recordTime:yyyyMMddTHHmmssZ}-record-{normalizedKind}-{Guid.NewGuid():N}";
+        var recordedByAttribute = recordedBy == null ? "" : $" recorded_by=\"{SecurityElement.Escape(recordedBy)}\"";
 
         // Build resolve-records section if resolve targets specified
         var resolveList = resolve?.Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r.Trim()).Distinct(StringComparer.Ordinal).ToList() ?? new List<string>();
@@ -230,7 +238,7 @@ public static class TaskRecord
 <?xml version="1.0" encoding="utf-8"?>
 <task-update
   id="{opId}"
-  actor="{actor}"
+  actor="{SecurityElement.Escape(actor)}"
   occurred_at="{isoTime}">
 {resolveRecordsXml}
   <records>
@@ -239,7 +247,7 @@ public static class TaskRecord
       kind="{normalizedKind}"
       status="{resolvedStatus}"
       created_at="{isoTime}"
-      actor="{actor}"
+      actor="{SecurityElement.Escape(actor)}"{recordedByAttribute}
       operation_id="{opId}">
       <summary>{SecurityElement.Escape(summary.Trim())}</summary>
 {contextElem}{impactElem}{outcomeElem}{checksXml}{coversXml}
@@ -248,12 +256,17 @@ public static class TaskRecord
 </task-update>
 """;
 
-        return TaskUpdater.Update(
+        var (success, envelope, diagnostics) = TaskUpdater.Update(
             root,
             resolvedIterId,
             taskId,
             resolvedRev,
             requestXml,
             clock: clock);
+        return success && envelope != null
+            ? (true, new MutationEnvelope("task record", envelope.Documents, envelope.AlreadyApplied,
+                envelope.DryRun, envelope.Transitions, envelope.Partial,
+                new[] { new MutationRecord(recId, taskId, $"{resolvedIterId}/tasks.xml") }), diagnostics)
+            : (false, null, diagnostics);
     }
 }

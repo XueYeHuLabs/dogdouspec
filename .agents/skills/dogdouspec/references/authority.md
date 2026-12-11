@@ -29,6 +29,10 @@ The core engine enforces protected state rules during all low-level mutations (`
 - Attempting to modify decided requirements, design decisions, research questions, or acceptance criteria returns `OWNER_DECISION_REQUIRED`.
 - Generic mutations cannot append confirmation records.
 - Tasks in terminal status (`done`, `transferred`, `superseded`, `cancelled`) are immutable; metadata edits or non-informational appends return `TASK_IMMUTABLE` (exit code `4`).
+- Terminal dispositions reject active findings. During replanning, explicit
+  `change apply` resolution of a stranded active finding on a superseded,
+  transferred or cancelled task preserves terminal metadata and adds cited
+  resolution history. This is not permission to reopen or rewrite the task.
 - Execution transitions (`start`, `resume`, `verify`, `complete`) require every requirement origin to exist and be `approved`. An operational Task instead has exactly one current-iteration `supports` origin; it may execute only while active, never satisfies Requirement coverage, and remains a normal non-terminal readiness blocker.
 
 ## Surprise, Change, & Replanning Protocol
@@ -61,6 +65,7 @@ When encountering unexpected technical findings, requirements evolution, or scop
 When the product owner instructs `dogdouspec iteration confirm` with `action="continue"`, the engine verifies:
 1. **No Proposed Requirements**: Every requirement in `spec.xml` has been decided (`approved`, `superseded`, or `withdrawn`). Returns `OWNER_DECISION_REQUIRED` if proposed requirements remain.
 2. **No Active Findings**: No task in `tasks.xml` contains an unresolved active finding record (`kind="finding"` with `status="active"`). Returns `ITERATION_COMPLETION_PREDICATE_FAILED` if unresolved findings exist.
+   Readiness reports this same condition before continuation, including on terminal tasks.
 3. **Requirement Successor Alignment**: Every superseded requirement must have a finally approved successor with `sources/ref relation="supersedes"`; every such provenance target must itself be finally superseded; every non-terminal task origin must be finally approved; and an approved proposed successor must have non-terminal task coverage. Returns `REQUIREMENT_SUCCESSOR_MISSING` on any mismatch.
 
 ## Iteration Readiness (`iteration readiness`)

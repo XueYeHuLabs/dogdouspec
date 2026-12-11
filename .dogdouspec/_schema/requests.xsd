@@ -252,6 +252,7 @@
     <xs:attribute name="expected_spec_revision" type="xs:positiveInteger" use="required"/>
     <xs:attribute name="expected_tasks_revision" type="xs:positiveInteger" use="optional"/>
     <xs:attribute name="actor" type="TokenValueType" use="required"/>
+    <xs:attribute name="recorded_by" type="TokenValueType" use="optional"/>
     <xs:attribute name="decided_at" type="xs:dateTime" use="required"/>
   </xs:complexType>
 

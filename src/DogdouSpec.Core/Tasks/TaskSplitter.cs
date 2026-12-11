@@ -478,6 +478,11 @@ public static class TaskSplitter
             new XElement("summary", $"Task split '{splitId}' applied."),
             new XElement("impact", parentDispElem.Attribute("rationale")?.Value ?? "No explicit split rationale was supplied.")));
 
+        if (TaskFindingPolicy.ValidateDisposition(parentTask, normTasksDocPath) is { } dispositionError)
+        {
+            return (false, null, new[] { dispositionError });
+        }
+
         foreach (var st in subtaskElems)
         {
             tasksRoot.Add(st);

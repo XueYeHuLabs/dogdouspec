@@ -882,6 +882,12 @@ public static class TaskUpdater
             targetRecordsElem.Add(rec);
         }
 
+        if (transition is "supersede" or "transfer" or "cancel" &&
+            TaskFindingPolicy.ValidateDisposition(targetTask, normDocPath) is { } dispositionError)
+        {
+            return (false, null, new[] { dispositionError });
+        }
+
         // 14. Update Timestamps & Revision
         // Terminal tasks are historical facts. Informational records are append-only
         // annotations and must not rewrite any task metadata, including updated_at.

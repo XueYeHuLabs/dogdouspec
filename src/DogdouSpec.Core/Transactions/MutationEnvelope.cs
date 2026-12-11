@@ -14,6 +14,7 @@ public sealed record MutatedDocument(
     int? PreviousRevision = null);
 
 public sealed record MutationTransition(string Name, string From, string To, string Document, int PreviousRevision, int Revision);
+public sealed record MutationRecord(string Id, string Task, string Document);
 
 /// <summary>
 /// Mutation result envelope returned by mutating commands (CLI contract Section 3).
@@ -26,9 +27,11 @@ public sealed class MutationEnvelope
     public bool Partial { get; }
     public IReadOnlyList<MutationTransition> Transitions { get; }
     public IReadOnlyList<MutatedDocument> Documents { get; }
+    public IReadOnlyList<MutationRecord> Records { get; }
 
     public MutationEnvelope(string command, IReadOnlyList<MutatedDocument> documents, bool alreadyApplied = false,
-        bool dryRun = false, IReadOnlyList<MutationTransition>? transitions = null, bool partial = false)
+        bool dryRun = false, IReadOnlyList<MutationTransition>? transitions = null, bool partial = false,
+        IReadOnlyList<MutationRecord>? records = null)
     {
         Command = command ?? string.Empty;
         Documents = documents ?? Array.Empty<MutatedDocument>();
@@ -36,6 +39,7 @@ public sealed class MutationEnvelope
         DryRun = dryRun;
         Partial = partial;
         Transitions = transitions ?? Array.Empty<MutationTransition>();
+        Records = records ?? Array.Empty<MutationRecord>();
     }
 
     public string ToXmlString()
@@ -83,6 +87,14 @@ public sealed class MutationEnvelope
                 writer.WriteAttributeString("revision", transition.Revision.ToString(CultureInfo.InvariantCulture));
                 writer.WriteEndElement();
             }
+            foreach (var record in Records)
+            {
+                writer.WriteStartElement("record");
+                writer.WriteAttributeString("id", record.Id);
+                writer.WriteAttributeString("task", record.Task);
+                writer.WriteAttributeString("document", record.Document);
+                writer.WriteEndElement();
+            }
             writer.WriteEndElement();
             writer.WriteEndDocument();
         }
@@ -109,6 +121,8 @@ public sealed class MutationEnvelope
         }
         foreach (var transition in Transitions)
             sb.AppendLine(CultureInfo.InvariantCulture, $"- {transition.Name}: {transition.From} -> {transition.To} (revision {transition.PreviousRevision} -> {transition.Revision})");
+        foreach (var record in Records)
+            sb.AppendLine(CultureInfo.InvariantCulture, $"- Record {record.Id} (task {record.Task}, {record.Document})");
         return sb.ToString();
     }
 

@@ -190,12 +190,17 @@ public static class TaskBlock
 </task-update>
 """;
 
-        return TaskUpdater.Update(
+        var (success, envelope, diagnostics) = TaskUpdater.Update(
             root,
             resolvedIterId,
             taskId,
             resolvedRev,
             requestXml,
             clock: clock);
+        return success && envelope != null
+            ? (true, new MutationEnvelope("task block", envelope.Documents, envelope.AlreadyApplied,
+                envelope.DryRun, envelope.Transitions, envelope.Partial,
+                new[] { new MutationRecord(recId, taskId, $"{resolvedIterId}/tasks.xml") }), diagnostics)
+            : (false, null, diagnostics);
     }
 }

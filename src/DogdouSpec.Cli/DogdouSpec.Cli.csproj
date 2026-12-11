@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <PackageReference Include="System.CommandLine" Version="2.0.11" />
+    <InternalsVisibleTo Include="DogdouSpec.Cli.Tests" />
   </ItemGroup>
 
 </Project>

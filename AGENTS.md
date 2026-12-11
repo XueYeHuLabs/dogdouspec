@@ -61,7 +61,7 @@ This repository uses **DogdouSpec** to manage iterations, specifications, and ta
      ```powershell
      dogdouspec task context --task "<TASK_ID>" --iteration "<ITERATION_ID>" --no-history --format xml
      ```
-     Read both `scope="iteration"` constraints from `spec.xml` and `scope="task"` constraints. Both scopes apply. Raw Task queries and `task show` do not include iteration constraints and cannot replace this step. Increase `--max-bytes` if essential context exceeds the limit; resolve conflicting constraints before execution. Query full Task details or history only as needed, and re-read context after a constraint change.
+     Read both `scope="iteration"` constraints from `spec.xml` and `scope="task"` constraints. Both scopes apply. Raw Task queries and `task show` do not include iteration constraints and cannot replace this step. If context is incomplete or exceeds the limit, follow the full-context retry command before execution; resolve conflicting constraints before execution. Query full Task details or history only as needed, and re-read context after a constraint change.
 4. **Follow the Checked-In Skill**:
    - Read [`.agents/skills/dogdouspec/SKILL.md`](.agents/skills/dogdouspec/SKILL.md) and its references for complete guidelines on XPath projections, mutation semantics, and authority rules.
 5. **Code Changes & Verification**:
@@ -83,6 +83,7 @@ This repository uses **DogdouSpec** to manage iterations, specifications, and ta
 8. **Preserve User Work**:
    - Do not commit or push to git unless explicitly requested by the user.
    - Do not push directly to `main` in this repository. Keep implementation changes on a non-main branch; branch pushes still require explicit user authorization.
+   - Minimize retained source data: sanitize issue provenance, fixtures, comments, and documentation. Use synthetic identifiers and generic descriptions rather than private repository URLs, account names, personal paths, raw reports or secrets.
 9. **Checkpoint Governed State**:
    - In Git-backed Mode B work, inspect `git status --short -- .dogdouspec` at material lifecycle, review, handoff, external-blocker, and release boundaries.
    - Version managed `.dogdouspec/` documents and ignore only `.dogdouspec/_tmp/`. If Git-write authority is absent, report the workspace as locally durable but not transport-ready and list the exact uncheckpointed files.

@@ -10,6 +10,42 @@ namespace DogdouSpec.Core.Workspace;
 public static class WorkspaceDiscovery
 {
     /// <summary>
+    /// Describes an implicit selection risk without disclosing Git metadata paths
+    /// or reading remote configuration. An optional home workspace is a local
+    /// caller preference and never silently redirects a command.
+    /// </summary>
+    public static Diagnostic? GetSelectionAdvisory(string workspaceRoot, string? configuredHome = null)
+    {
+        var normalizedRoot = NormalizeDirectoryPath(workspaceRoot);
+        var project = Path.GetDirectoryName(normalizedRoot);
+        if (!string.IsNullOrWhiteSpace(configuredHome))
+        {
+            var (found, home, _) = FindWorkspaceRoot(configuredHome, workspaceRoot);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!found || !string.Equals(NormalizeDirectoryPath(home), normalizedRoot, comparison))
+                return Diagnostic.Warning("WORKSPACE_HOME_MISMATCH", "Implicit workspace selection differs from the configured home. Verify the intended checkout or supply --workspace-root explicitly.");
+        }
+        for (var directory = project == null ? null : new DirectoryInfo(project); directory != null; directory = directory.Parent)
+        {
+            var gitEntry = Path.Combine(directory.FullName, ".git");
+            if (File.Exists(gitEntry))
+                return Diagnostic.Warning("LINKED_CHECKOUT_WORKSPACE", "The selected workspace is in a checkout with linked Git metadata. Verify the intended checkout or supply --workspace-root explicitly.");
+            if (Directory.Exists(gitEntry))
+                break;
+        }
+        return null;
+    }
+
+    private static string NormalizeDirectoryPath(string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(fullPath);
+        while (Path.EndsInDirectorySeparator(fullPath) && !string.Equals(fullPath, root, StringComparison.Ordinal))
+            fullPath = Path.TrimEndingDirectorySeparator(fullPath);
+        return fullPath;
+    }
+
+    /// <summary>
     /// Validates an iteration identifier against the TimeFirstIdType grammar.
     /// Delegates directly to the central PathSecurity.ValidateIterationId authority.
     /// </summary>

@@ -50,7 +50,9 @@ public sealed record ProgressionTaskCandidate(
     string Reason,
     string RequiredRole,
     IReadOnlyList<string> BlockingReasons,
-    bool IsActionable);
+    bool IsActionable,
+    bool HasOpenCompletion = false,
+    string? UpdatedAt = null);
 
 public sealed record ProgressionAssessmentResult(
     string IterationId,
