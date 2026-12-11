@@ -1,6 +1,4 @@
-using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using DogdouSpec.Core.Append;
 using DogdouSpec.Core.Diagnostics;
@@ -27,11 +25,37 @@ public static class TaskTransfer
             !ProjectSemanticIndex.IsValidToken(actor) || (recordedBy != null && !ProjectSemanticIndex.IsValidToken(recordedBy)) ||
             string.IsNullOrWhiteSpace(successorTitle) || string.IsNullOrWhiteSpace(summary))
             return Failure(DiagnosticCodes.InvalidArgument, "Transfer requires distinct iterations, exact positive revisions, valid IDs and attribution tokens, a successor title, and a summary.");
+        try
+        {
+            XmlConvert.VerifyXmlChars(successorTitle);
+            XmlConvert.VerifyXmlChars(summary);
+        }
+        catch (XmlException)
+        {
+            return Failure(DiagnosticCodes.InvalidArgument, "Transfer text contains unsupported XML characters.");
+        }
+        if (origins.Any(origin => !ProjectSemanticIndex.IsValidTimeFirstId(origin)))
+            return Failure(DiagnosticCodes.InvalidArgument, "Destination origins must use the time-first ID grammar.");
         if (dryRun && WorkspaceTransactionCommitter.GetDryRunBlocker(workspaceRoot) is { } blocker)
             return (false, null, new[] { blocker });
         var (safe, securityError) = PathSecurity.VerifyWorkspaceDirectorySecurity(workspaceRoot);
         if (!safe || securityError != null) return (false, null, new[] { securityError! });
-        var (loaded, index, diagnostics) = ProjectSemanticIndex.LoadConsistent(workspaceRoot);
+        if (!dryRun)
+        {
+            var (inspected, pending, inspectionError) = StartupRecovery.InspectPending(workspaceRoot);
+            if (!inspected || inspectionError != null) return (false, null, new[] { inspectionError! });
+            if (pending)
+            {
+                var (acquired, recoveryLock, lockError) = WorkspaceLock.Acquire(workspaceRoot);
+                if (!acquired || recoveryLock == null) return (false, null, new[] { lockError! });
+                using (recoveryLock)
+                {
+                    var (recovered, recoveryError) = StartupRecovery.Run(workspaceRoot);
+                    if (!recovered || recoveryError != null) return (false, null, new[] { recoveryError! });
+                }
+            }
+        }
+        var (loaded, index, diagnostics) = ProjectSemanticIndex.LoadConsistent(workspaceRoot, preserveWhitespace: true);
         if (!loaded || index == null) return (false, null, diagnostics);
         var fromPath = $"{fromIteration}/tasks.xml";
         var toPath = $"{toIteration}/tasks.xml";
@@ -42,8 +66,10 @@ public static class TaskTransfer
         var toSpec = Document($"{toIteration}/spec.xml")?.Root;
         if (fromDoc?.Root == null || toDoc?.Root == null || fromSpec == null || toSpec == null)
             return Failure(DiagnosticCodes.DocumentNotFound, "Both iterations must have managed specification and task documents.");
-        var fromRoot = new XElement(fromDoc.Root);
-        var toRoot = new XElement(toDoc.Root);
+        fromDoc = new XDocument(fromDoc);
+        toDoc = new XDocument(toDoc);
+        var fromRoot = fromDoc.Root!;
+        var toRoot = toDoc.Root!;
         if (!int.TryParse((string?)fromRoot.Attribute("revision"), out var fromRev) ||
             !int.TryParse((string?)toRoot.Attribute("revision"), out var toRev) ||
             !int.TryParse((string?)fromSpec.Attribute("revision"), out var fromSpecRevision) ||
@@ -55,13 +81,13 @@ public static class TaskTransfer
         var source = fromRoot.Elements("task").SingleOrDefault(t => (string?)t.Attribute("id") == taskId);
         if (source == null) return Failure(DiagnosticCodes.ResourceNotFound, "Source task was not found.", fromPath);
         var distinctOrigins = origins.Distinct(StringComparer.Ordinal).ToArray();
-        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            new XElement("transfer", new XAttribute("from", fromIteration), new XAttribute("task", taskId),
-                new XAttribute("to", toIteration), new XAttribute("successor", successorId),
-                new XAttribute("actor", actor), new XAttribute("carry", carryFindings),
-                recordedBy == null ? null : new XAttribute("recorded_by", recordedBy),
-                new XElement("title", successorTitle), new XElement("summary", summary),
-                distinctOrigins.Select(o => new XElement("origin", o))).ToString(SaveOptions.DisableFormatting)))).ToLowerInvariant();
+        var request = new XElement("transfer", new XAttribute("from", fromIteration), new XAttribute("task", taskId),
+            new XAttribute("to", toIteration), new XAttribute("successor", successorId),
+            new XAttribute("actor", actor), new XAttribute("carry", carryFindings),
+            recordedBy == null ? null : new XAttribute("recorded_by", recordedBy),
+            new XElement("title", successorTitle), new XElement("summary", summary),
+            distinctOrigins.Select(o => new XElement("origin", o)));
+        var fingerprint = RequestFingerprint.Canonical(request);
         var receiptId = operationId + "-receipt";
         var successorReceiptId = operationId + "-successor-receipt";
         var successorOperationId = operationId + "-successor";
@@ -75,7 +101,11 @@ public static class TaskTransfer
         var successor = toRoot.Elements("task").SingleOrDefault(t => (string?)t.Attribute("id") == successorId);
         if (receipt != null)
         {
-            if ((string?)receipt.Element("index")?.Elements("term").SingleOrDefault(t => (string?)t.Attribute("key") == "request-sha256")?.Attribute("value") != fingerprint)
+            var stored = (string?)receipt.Element("index")?.Elements("term").SingleOrDefault(t =>
+                (string?)t.Attribute("key") == "request-sha256")?.Attribute("value");
+            // The title is checked against the successor below for both receipt formats.
+            if (stored != fingerprint && (receipt.Element("summary")?.Value != summary ||
+                !RequestFingerprint.MatchesLegacy(request, stored)))
                 return Failure(DiagnosticCodes.IdempotencyConflict, "Transfer operation ID was already used with different intent.");
             if (fromRev != expectedFromRevision + 1 || toRev != expectedToRevision + 1)
                 return Failure(DiagnosticCodes.RevisionConflict, "Transfer has already been applied but document revisions have drifted.");
@@ -117,10 +147,7 @@ public static class TaskTransfer
             .Where(r => (string?)r.Attribute("status") == "approved").Select(r => (string?)r.Attribute("id")).ToHashSet(StringComparer.Ordinal);
         if (distinctOrigins.Any(o => approved?.Contains(o) != true))
             return Failure(DiagnosticCodes.OwnerDecisionRequired, "Every explicit destination origin must be an approved requirement.", toPath);
-        DateTimeOffset at = clock.UtcNow;
-        if (DateTimeOffset.TryParse((string?)source.Attribute("updated_at"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var previous) && previous > at)
-            at = previous;
-        var time = at.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+        var time = TaskTimestampPolicy.AutomaticMutationTime(source, clock.UtcNow).Utc;
         XElement Ref(string target, string relation = "related-to") => new("ref", new XAttribute("scope", "project"),
             new XAttribute("target", target), new XAttribute("relation", relation));
         XElement Record(string id, string operation, string kind, string status, string text) => new("record",
@@ -187,8 +214,8 @@ public static class TaskTransfer
         toRoot.SetAttributeValue("revision", toRev + 1);
         var operations = new[]
         {
-            new TransactionDocumentOperation(fromPath, ManagedDocumentSerializer.Serialize(new XDocument(fromRoot)), fromRev, fromRev + 1),
-            new TransactionDocumentOperation(toPath, ManagedDocumentSerializer.Serialize(new XDocument(toRoot)), toRev, toRev + 1)
+            new TransactionDocumentOperation(fromPath, ManagedDocumentSerializer.Serialize(fromDoc), fromRev, fromRev + 1),
+            new TransactionDocumentOperation(toPath, ManagedDocumentSerializer.Serialize(toDoc), toRev, toRev + 1)
         };
         var (success, envelope, errors) = WorkspaceTransactionCommitter.Commit(workspaceRoot, "task transfer", operations, clock, faultInjector,
             correlationId: operationId, readPreconditions: new[] { new TransactionReadPrecondition($"{fromIteration}/spec.xml", fromSpecRevision),

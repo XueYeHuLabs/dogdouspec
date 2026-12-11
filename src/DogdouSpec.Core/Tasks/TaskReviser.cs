@@ -158,7 +158,7 @@ public static class TaskReviser
         }
 
         var occurredAt = reqRoot.Attribute("occurred_at")?.Value;
-        if (string.IsNullOrWhiteSpace(occurredAt) || !IsValidUtcTimestamp(occurredAt, out var reqOccurredAt))
+        if (string.IsNullOrWhiteSpace(occurredAt) || !TaskEventTime.TryParseUtc(occurredAt, out var reqOccurredAt))
         {
             return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"task-revise @occurred_at '{occurredAt}' must be a valid UTC timestamp ending with 'Z'.", normTasksDocPath) });
         }
@@ -228,7 +228,7 @@ public static class TaskReviser
         }
 
         var targetTask = matchingTasks[0];
-        if (DateTimeOffset.TryParse(targetTask.Attribute("updated_at")?.Value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var taskUpdatedAt) && reqOccurredAt < taskUpdatedAt)
+        if (TaskEventTime.TryParse(targetTask.Attribute("updated_at")?.Value, out var taskUpdatedAt) && reqOccurredAt.CompareTo(taskUpdatedAt) < 0)
         {
             return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"task-revise @occurred_at '{occurredAt}' cannot be earlier than task updated_at '{targetTask.Attribute("updated_at")?.Value}'. Minimal acceptable timestamp is '{targetTask.Attribute("updated_at")?.Value}'.", normTasksDocPath) });
         }
@@ -556,22 +556,6 @@ public static class TaskReviser
                 new XElement("summary", summary),
                 new XElement("term", new XAttribute("key", "request-sha256"), new XAttribute("value", fingerprint))),
             new XElement("summary", summary));
-
-    private static bool IsValidUtcTimestamp(string? value, out DateTimeOffset dto)
-    {
-        dto = default;
-        if (string.IsNullOrWhiteSpace(value) || !value.EndsWith('Z'))
-        {
-            return false;
-        }
-
-        if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out dto))
-        {
-            return false;
-        }
-
-        return dto.Offset == TimeSpan.Zero;
-    }
 
     private static bool RevisionEffectsMatch(XElement task, XElement request, string occurredAt)
     {

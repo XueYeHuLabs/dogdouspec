@@ -117,33 +117,22 @@ public static class TaskBlock
             return (false, null, new[] { revErr ?? Diagnostic.Error(DiagnosticCodes.RevisionConflict, "Failed to resolve expected revision.") });
         }
 
-        DateTimeOffset blockTime;
+        TaskEventTime blockTime;
         if (!string.IsNullOrWhiteSpace(occurredAt))
         {
-            if (!DateTimeOffset.TryParse(occurredAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out blockTime))
+            if (!TaskEventTime.TryParse(occurredAt, out blockTime, assumeUniversal: false))
             {
                 return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"Invalid occurred-at timestamp '{occurredAt}'. Expected ISO 8601 UTC format (e.g. 2026-09-25T12:00:00Z).") });
             }
         }
         else
         {
-            blockTime = clock.UtcNow;
-            var taskCreatedAtStr = (string?)taskElem.Attribute("created_at");
-            if (!string.IsNullOrWhiteSpace(taskCreatedAtStr) && DateTimeOffset.TryParse(taskCreatedAtStr, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var parsedCreated) && blockTime < parsedCreated)
-            {
-                blockTime = parsedCreated;
-            }
-
-            var taskUpdatedAtStr = (string?)taskElem.Attribute("updated_at");
-            if (!string.IsNullOrWhiteSpace(taskUpdatedAtStr) && DateTimeOffset.TryParse(taskUpdatedAtStr, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var parsedUpdated) && blockTime < parsedUpdated)
-            {
-                blockTime = parsedUpdated;
-            }
+            blockTime = TaskTimestampPolicy.AutomaticMutationTime(taskElem, clock.UtcNow);
         }
 
-        var isoTime = blockTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-        var opId = $"{blockTime:yyyyMMddTHHmmssZ}-taskblock-{Guid.NewGuid():N}";
-        var recId = $"{blockTime:yyyyMMddTHHmmssZ}-record-finding-{Guid.NewGuid():N}";
+        var isoTime = blockTime.Utc;
+        var opId = $"{blockTime.IdPrefix}-taskblock-{Guid.NewGuid():N}";
+        var recId = $"{blockTime.IdPrefix}-record-finding-{Guid.NewGuid():N}";
 
         string transitionAttr = recordOnly || string.Equals(currentStatus, "blocked", StringComparison.OrdinalIgnoreCase)
             ? string.Empty

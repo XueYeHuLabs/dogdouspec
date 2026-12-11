@@ -20,6 +20,20 @@ public sealed class GovernanceReviewRegressionTests
     private readonly TestClock _clock = new(new DateTime(2000, 1, 2, 0, 0, 0, DateTimeKind.Utc));
     private string TasksPath => Path.Combine(_workspace, Iteration, "tasks.xml");
 
+    [TestMethod]
+    public void TaskClockSkew_UsesExactLimitWithoutOverflowingTheLastSecond()
+    {
+        const string subTickTime = "9999-12-31T23:59:59.99999991Z";
+        var request = new XElement("task-update", new XAttribute("occurred_at", subTickTime));
+        var max = DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc);
+        var clock = new TestClock(max - TaskTimestampPolicy.AllowedClockSkew);
+        var diagnostic = TaskTimestampPolicy.ValidateRequest(request, clock, "tasks.xml");
+        Assert.AreEqual(DiagnosticCodes.InvalidArgument, diagnostic?.Code);
+
+        clock.Advance(TimeSpan.FromTicks(1));
+        Assert.IsNull(TaskTimestampPolicy.ValidateRequest(request, clock, "tasks.xml"));
+    }
+
     [TestInitialize]
     public void Setup()
     {

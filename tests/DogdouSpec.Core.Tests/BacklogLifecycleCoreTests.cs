@@ -246,6 +246,39 @@ public sealed class BacklogLifecycleCoreTests
     }
 
     [TestMethod]
+    [DataRow(null)]
+    [DataRow("86bb6c38de74a76c472edb896d872abff8db89eccf297b046f809717bbeaa125")]
+    [DataRow("aa74be3b9a8f2aeb43f229e716fa42cc159bf0256534a9e8b367ff432ad2c4aa")]
+    public void AddReplay_RequiresExactProseForNewAndLegacyReceipts(string? legacyHash)
+    {
+        var input = CreateInput() with { Statement = "first\r\nsecond" };
+        var added = BacklogLifecycle.Add(_tempDir, 1, input);
+        Assert.IsTrue(added.Success, Join(added.Diagnostics));
+        var path = Path.Combine(_tempDir, "backlog.xml");
+        if (legacyHash != null)
+        {
+            // The old CLI hashed the same request differently on CRLF and LF hosts.
+            var document = XDocument.Load(path, LoadOptions.PreserveWhitespace);
+            document.Descendants("term").Single(term => (string?)term.Attribute("key") == "request-sha256")
+                .SetAttributeValue("value", legacyHash);
+            File.WriteAllText(path, DogdouSpec.Core.Serialization.ManagedDocumentSerializer.Serialize(document));
+        }
+
+        var before = File.ReadAllBytes(path);
+        var replay = BacklogLifecycle.Add(_tempDir, 1, input);
+        Assert.IsTrue(replay.Success, Join(replay.Diagnostics));
+        Assert.IsTrue(replay.Envelope!.AlreadyApplied);
+        foreach (var changed in new[] { "first\rsecond", "first\nsecond" })
+        {
+            var conflict = BacklogLifecycle.Add(_tempDir, 1, input with { Statement = changed });
+            Assert.IsFalse(conflict.Success);
+            Assert.AreEqual(DiagnosticCodes.IdempotencyConflict, conflict.Diagnostics.Single().Code);
+        }
+        Assert.AreEqual(input.Statement, XDocument.Load(path).Descendants("statement").Single().Value);
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
+    }
+
+    [TestMethod]
     public void LegacyCompletion_RetainsReleased105FingerprintAndReplay()
     {
         var input = CreateInput();
@@ -323,6 +356,24 @@ public sealed class BacklogLifecycleCoreTests
         }
         Assert.IsFalse(BacklogLifecycle.Records(_tempDir, input.Id, 0).Success);
         Assert.IsFalse(BacklogLifecycle.Records(_tempDir, "20260825-missing-backlog").Success);
+    }
+
+    [TestMethod]
+    public void ProgressRecord_DoesNotTruncateAnExistingFractionalUpdatedAtBackwards()
+    {
+        var input = CreateInput();
+        Assert.IsTrue(BacklogLifecycle.Add(_tempDir, 1, input).Success);
+        var path = Path.Combine(_tempDir, "backlog.xml");
+        var document = XDocument.Load(path);
+        const string previous = "2026-08-25T08:01:00.5Z";
+        document.Root!.Element("items")!.Element("item")!.SetAttributeValue("updated_at", previous);
+        document.Save(path);
+        var note = new BacklogTransitionInput(input.Id, "20260825T080100Z-fractional-note", "tester",
+            DateTimeOffset.Parse("2026-08-25T08:01:00.6Z", System.Globalization.CultureInfo.InvariantCulture), null, "Progress in the same second.");
+        var result = BacklogLifecycle.Record(_tempDir, 2, note);
+        Assert.IsTrue(result.Success, Join(result.Diagnostics));
+        Assert.AreEqual(previous, (string?)XDocument.Load(path).Root!.Element("items")!.Element("item")!.Attribute("updated_at"));
+        Assert.AreEqual(note.Summary, BacklogLifecycle.Records(_tempDir, input.Id, 1).Result!.Records.Single().Element("summary")!.Value);
     }
 
     private static BacklogCreateInput CreateInput() => new(

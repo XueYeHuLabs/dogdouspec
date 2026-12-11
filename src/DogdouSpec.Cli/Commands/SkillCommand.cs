@@ -124,7 +124,6 @@ public static class SkillCommand
         foreach (var path in resources.Keys) SkillStateStore.CheckPath(directory, SkillPath(directory, path));
         foreach (var path in existing)
         {
-            if (baseline == null) continue;
             try
             {
                 var fullPath = SkillPath(directory, path);
@@ -135,7 +134,7 @@ public static class SkillCommand
                 }
                 var localHash = SkillStateStore.Digest(SkillInspection.ReadFile(fullPath));
                 if (localHash != SkillStateStore.Digest(resources[path]) &&
-                    (!baseline.TryGetValue(path, out var hash) || localHash != hash)) replacedLocal.Add(path);
+                    (baseline == null || !baseline.TryGetValue(path, out var hash) || localHash != hash)) replacedLocal.Add(path);
             }
             catch (DecoderFallbackException) { replacedLocal.Add(path); }
         }
@@ -158,7 +157,8 @@ public static class SkillCommand
                 new XAttribute("state_file", Path.Combine(directory, SkillStateStore.FileName)),
                 new XAttribute("history_preserved", records),
                 resources.Keys.Select(path => new XElement("file", new XAttribute("path", SkillPath(directory, path)))),
-                new XElement("replaced-local-changes", replacedLocal.Select(path => new XElement("file", new XAttribute("path", path))))));
+                new XElement("replaced-local-changes", replacedLocal.Select(path => new XElement("file", new XAttribute("path", path),
+                    baseline == null ? new XAttribute("provenance", "unknown-provenance") : null)))));
         }
         else
         {
@@ -166,7 +166,8 @@ public static class SkillCommand
             Console.Out.WriteLine($"Baseline: {previousVersion ?? "unknown"} -> {SkillStateStore.CliVersion}");
             Console.Out.WriteLine($"State file: {Path.Combine(directory, SkillStateStore.FileName)}");
             Console.Out.WriteLine($"History preserved: {records.ToString(CultureInfo.InvariantCulture)} records");
-            foreach (var path in replacedLocal) Console.Out.WriteLine($"Replaced local changes: {path}");
+            var provenance = baseline == null ? " (unknown provenance)" : string.Empty;
+            foreach (var path in replacedLocal) Console.Out.WriteLine($"Replaced local changes: {path}{provenance}");
         }
         return 0;
     }
@@ -360,8 +361,9 @@ public static class SkillCommand
         {
             var code = ex is XmlException ? DiagnosticCodes.XmlParseError :
                 ex is ArgumentException and not DecoderFallbackException ? DiagnosticCodes.InvalidArgument : DiagnosticCodes.FilesystemError;
-            Console.Error.Write(new DiagnosticsEnvelope(command, Diagnostic.Error(code, ex.Message)).Format(format));
-            return 2;
+            var envelope = new DiagnosticsEnvelope(command, Diagnostic.Error(code, ex.Message));
+            Console.Error.Write(envelope.Format(format));
+            return envelope.GetExitCode();
         }
     }
 }

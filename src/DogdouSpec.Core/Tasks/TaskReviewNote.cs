@@ -36,25 +36,38 @@ public static class TaskReviewNote
         catch (XmlException) { return Failure("Review text contains unsupported XML characters."); }
         var (loaded, snapshot, diagnostics) = TaskReviewHistory.Load(workspaceRoot, input.TaskId, input.IterationId);
         if (!loaded || snapshot == null) return (false, null, diagnostics);
-        DateTimeOffset timestamp;
+        TaskEventTime timestamp;
         if (input.OccurredAt != null)
         {
-            if (!DateTimeOffset.TryParse(input.OccurredAt, CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out timestamp))
+            if (!TaskEventTime.TryParse(input.OccurredAt, out timestamp))
                 return Failure("--occurred-at must be an ISO 8601 timestamp.");
         }
         else if (input.OperationId != null)
         {
             if (input.OperationId.Length < 16 || !DateTimeOffset.TryParseExact(input.OperationId[..16], "yyyyMMddTHHmmssZ",
-                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out timestamp))
+                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsedPrefix))
                 return Failure("An explicit --operation-id needs a UTC YYYYMMDDTHHmmssZ prefix or an explicit --occurred-at for deterministic retries.");
+            timestamp = TaskEventTime.FromClock(parsedPrefix);
         }
-        else timestamp = TaskTimestampPolicy.Automatic(snapshot.Task, clock.UtcNow);
-        var at = timestamp.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-        var operation = input.OperationId ?? timestamp.UtcDateTime.ToString("yyyyMMddTHHmmssZ", CultureInfo.InvariantCulture) + "-reviewnote-" + Guid.NewGuid().ToString("N");
+        else timestamp = TaskTimestampPolicy.AutomaticMutationTime(snapshot.Task, clock.UtcNow);
+        var operation = input.OperationId ?? timestamp.IdPrefix + "-reviewnote-" + Guid.NewGuid().ToString("N");
         var recordId = operation + "-record";
         if (!ProjectSemanticIndex.IsValidTimeFirstId(operation) || !ProjectSemanticIndex.IsValidTimeFirstId(recordId))
             return Failure("--operation-id must use the time-first ID grammar.");
+        var at = timestamp.Utc;
+        const string precisionKey = "review-time-precision";
+        var previousRecord = snapshot.Task.Element("records")?.Elements("record").FirstOrDefault(r =>
+            (string?)r.Attribute("id") == recordId && (string?)r.Attribute("operation_id") == operation);
+        var exactPrecision = previousRecord == null || previousRecord.Element("index")?.Elements("term")
+            .Any(t => (string?)t.Attribute("key") == precisionKey) == true;
+        if (!exactPrecision && input.OccurredAt != null && DateTimeOffset.TryParse(input.OccurredAt, CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var legacyTime))
+        {
+            // Older review receipts could have stored only the whole second.
+            // Reconstruct that receipt and let TaskUpdater check the remaining payload.
+            var legacyAt = TaskEventTime.FromClock(legacyTime, wholeSecond: true).Utc;
+            if ((string?)previousRecord?.Attribute("created_at") == legacyAt) at = legacyAt;
+        }
         var record = new XElement("record", new XAttribute("id", recordId), new XAttribute("kind", "discussion"),
             new XAttribute("status", "informational"), new XAttribute("created_at", at), new XAttribute("actor", actor),
             new XAttribute("operation_id", operation),
@@ -62,6 +75,7 @@ public static class TaskReviewNote
                 new XElement("term", new XAttribute("key", "activity"), new XAttribute("value", "review")),
                 new XElement("term", new XAttribute("key", "review-summary-sha256"),
                     new XAttribute("value", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input.Summary))).ToLowerInvariant())),
+                exactPrecision ? new XElement("term", new XAttribute("key", precisionKey), new XAttribute("value", "exact")) : null,
                 input.Result == null ? null : new XElement("term", new XAttribute("key", "review-result"), new XAttribute("value", input.Result))),
             new XElement("summary", input.Summary));
         var request = new XElement("task-update", new XAttribute("id", operation), new XAttribute("actor", actor),

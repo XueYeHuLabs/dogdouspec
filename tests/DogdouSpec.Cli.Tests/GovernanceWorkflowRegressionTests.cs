@@ -6,7 +6,9 @@ using System.Xml.Linq;
 using DogdouSpec.Cli;
 using DogdouSpec.Core.Diagnostics;
 using DogdouSpec.Core.Resources;
+using DogdouSpec.Core.Serialization;
 using DogdouSpec.Core.Tasks;
+using DogdouSpec.Core.Time;
 using DogdouSpec.Core.Transactions;
 using DogdouSpec.Core.Validation;
 using DogdouSpec.Core.Workspace;
@@ -306,7 +308,47 @@ public sealed class GovernanceWorkflowRegressionTests
     }
 
     [TestMethod]
-    public void TransferRecoversBothDocumentsAfterInterruptedPublication()
+    [DataRow("first\rsecond", "first\nsecond", null)]
+    [DataRow("first\r\nsecond", "first\nsecond", null)]
+    [DataRow("first\nsecond", "first\rsecond", null)]
+    [DataRow("first\r\nsecond", "first\nsecond", "bb370b8b4e49c6bcaf8b8fe35a523c423a278c2395e6081b3273cad7290527a0")]
+    [DataRow("first\r\nsecond", "first\rsecond", "e3df4ab165edda4bcb0830a2fa95747ef69f162c86d51fef6223fbb99dc58788")]
+    public void Transfer_RejectsReplayWithDifferentSummaryLineEndings(string summary, string changedSummary, string? legacyHash)
+    {
+        Create(Source);
+        Create(Destination);
+        AddTask(Source, First);
+        var operation = Id("transfer-line-endings");
+        string[] args = ["task", "transfer", "--iteration", Source, "--task", First, "--to-iteration", Destination,
+            "--expected-revision", Revision(Source), "--expected-to-revision", Revision(Destination),
+            "--successor-title", "Successor task", "--summary", summary, "--operation-id", operation,
+            "--successor-id", "20000101-task-successor"];
+        Success(args);
+        if (legacyHash != null)
+        {
+            var document = XDocument.Load(PathFor(Source), LoadOptions.PreserveWhitespace);
+            var receipt = document.Descendants("record").Single(record => (string?)record.Attribute("id") == operation + "-receipt");
+            receipt.Element("index")!.Elements("term").Single(term => (string?)term.Attribute("key") == "request-sha256")
+                .SetAttributeValue("value", legacyHash);
+            File.WriteAllText(PathFor(Source), ManagedDocumentSerializer.Serialize(document));
+        }
+        var sourceBytes = File.ReadAllBytes(PathFor(Source));
+        var destinationBytes = File.ReadAllBytes(PathFor(Destination));
+        Assert.AreEqual("true", (string?)Success(args).Attribute("already_applied"));
+        Assert.AreEqual(summary, Read(Destination).Element("task")!.Element("context")!.Element("summary")!.Value);
+
+        var divergent = args.ToArray();
+        divergent[Array.IndexOf(divergent, "--summary") + 1] = changedSummary;
+        Failure("IDEMPOTENCY_CONFLICT", divergent);
+        CollectionAssert.AreEqual(sourceBytes, File.ReadAllBytes(PathFor(Source)));
+        CollectionAssert.AreEqual(destinationBytes, File.ReadAllBytes(PathFor(Destination)));
+        Success("validate");
+    }
+
+    [TestMethod]
+    [DataRow(FaultPhase.DuringMultiFileCommitAfterFirstFile)]
+    [DataRow(FaultPhase.AfterPublishBeforeCleanup)]
+    public void TransferRecoversBothDocumentsAfterInterruptedPublication(FaultPhase phase)
     {
         Create(Source);
         Create(Destination);
@@ -319,10 +361,22 @@ public sealed class GovernanceWorkflowRegressionTests
         var (success, _, _) = TaskTransfer.Transfer(workspace, Source, First, Destination,
             sourceRevision, destinationRevision, operation, "20000101-recovery-successor",
             "Recovery successor", "Move open work", true, [],
-            faultInjector: new TestFaultInjector(FaultPhase.DuringMultiFileCommitAfterFirstFile));
+            faultInjector: new TestFaultInjector(phase));
         Assert.IsFalse(success);
-        var (recovered, error) = StartupRecovery.Run(workspace);
-        Assert.IsTrue(recovered, error?.Message);
+        var interruptedSource = File.ReadAllBytes(PathFor(Source));
+        var interruptedTarget = File.ReadAllBytes(PathFor(Destination));
+        var preview = TaskTransfer.Transfer(workspace, Source, First, Destination,
+            sourceRevision, destinationRevision, operation, "20000101-recovery-successor",
+            "Recovery successor", "Move open work", true, [], dryRun: true);
+        Assert.IsFalse(preview.Success);
+        CollectionAssert.AreEqual(interruptedSource, File.ReadAllBytes(PathFor(Source)));
+        CollectionAssert.AreEqual(interruptedTarget, File.ReadAllBytes(PathFor(Destination)));
+
+        var retry = TaskTransfer.Transfer(workspace, Source, First, Destination,
+            sourceRevision, destinationRevision, operation, "20000101-recovery-successor",
+            "Recovery successor", "Move open work", true, []);
+        Assert.IsTrue(retry.Success, string.Join("; ", retry.Diagnostics.Select(d => d.Message)));
+        Assert.IsTrue(retry.Envelope!.AlreadyApplied);
         var source = Read(Source);
         var target = Read(Destination);
         bool transferred = (string?)source.Element("task")!.Attribute("status") == "transferred";
@@ -340,6 +394,197 @@ public sealed class GovernanceWorkflowRegressionTests
             Assert.AreEqual(destinationRevision, (int)target.Attribute("revision")!);
         }
         Success("validate");
+    }
+
+    [TestMethod]
+    [DataRow("--successor-title", "bad\u0001title")]
+    [DataRow("--summary", "bad\u0001summary")]
+    [DataRow("--origin", "bad\u0001origin")]
+    [DataRow("--summary", "surrogate")]
+    public void TransferInvalidText_ReturnsXmlDiagnosticWithoutWriting(string option, string value)
+    {
+        if (value == "surrogate") value = "bad\ud800summary";
+        Create(Source);
+        Create(Destination);
+        AddTask(Source, First);
+        var sourceBytes = File.ReadAllBytes(PathFor(Source));
+        var destinationBytes = File.ReadAllBytes(PathFor(Destination));
+        var args = new List<string> { "task", "transfer", "--iteration", Source, "--task", First,
+            "--to-iteration", Destination, "--expected-revision", Revision(Source),
+            "--expected-to-revision", Revision(Destination), "--successor-title", "Successor", "--summary", "Move work" };
+        if (option == "--origin") args.AddRange([option, value]);
+        else args[args.IndexOf(option) + 1] = value;
+        var result = Run([.. args]);
+        Assert.AreEqual(2, result.Code);
+        Assert.AreEqual(string.Empty, result.Output);
+        var diagnostic = XElement.Parse(result.Error);
+        Assert.AreEqual("task transfer", (string?)diagnostic.Attribute("command"));
+        Assert.AreEqual("INVALID_ARGUMENT", (string?)diagnostic.Element("diagnostic")!.Attribute("code"));
+        CollectionAssert.AreEqual(sourceBytes, File.ReadAllBytes(PathFor(Source)));
+        CollectionAssert.AreEqual(destinationBytes, File.ReadAllBytes(PathFor(Destination)));
+    }
+
+    [TestMethod]
+    public void TaskRecord_InvalidTextReturnsXmlDiagnosticWithoutWriting()
+    {
+        Create(Source);
+        AddTask(Source, First);
+        var before = File.ReadAllBytes(PathFor(Source));
+        var result = Run("task", "record", "--iteration", Source, "--task", First, "--kind", "discussion", "--summary", "bad\u0001summary");
+        Assert.AreEqual(2, result.Code, result.Error);
+        Assert.AreEqual(string.Empty, result.Output);
+        Assert.AreEqual("INVALID_ARGUMENT", (string?)XElement.Parse(result.Error).Element("diagnostic")!.Attribute("code"));
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(PathFor(Source)));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void TaskRecord_ExplicitFractionalTimeKeepsReleasedReplayPrecision(bool rollsOver)
+    {
+        Create(Source);
+        AddTask(Source, First);
+        var operation = Id("explicit-record");
+        var record = operation + "-record";
+        var at = At();
+        var explicitTime = at.Replace("Z", rollsOver ? ".99999999Z" : ".500Z");
+        var expectedTime = rollsOver
+            ? DateTimeOffset.Parse(at, CultureInfo.InvariantCulture).AddSeconds(1).ToString("yyyy-MM-ddTHH:mm:ss'Z'", CultureInfo.InvariantCulture)
+            : at;
+        var workspace = Path.Combine(_root, ".dogdouspec");
+        var revision = int.Parse(Revision(Source), CultureInfo.InvariantCulture);
+        var applied = TaskRecord.Record(workspace, First, "discussion", "Explicit record time.", Source, revision,
+            occurredAt: explicitTime, operationId: operation, recordId: record);
+        Assert.IsTrue(applied.Success, string.Join("; ", applied.Diagnostics.Select(d => d.Message)));
+        var before = File.ReadAllBytes(PathFor(Source));
+        Assert.AreEqual(expectedTime, (string?)Read(Source).Descendants("record").Single(r => (string?)r.Attribute("id") == record).Attribute("created_at"));
+        var replay = TaskRecord.Record(workspace, First, "discussion", "Explicit record time.", Source, revision,
+            occurredAt: explicitTime, operationId: operation, recordId: record);
+        Assert.IsTrue(replay.Success, string.Join("; ", replay.Diagnostics.Select(d => d.Message)));
+        Assert.IsTrue(replay.Envelope!.AlreadyApplied);
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(PathFor(Source)));
+    }
+
+    [TestMethod]
+    public void Transfer_PreservesDocumentNodesAndWhitespaceInBothDocuments()
+    {
+        Create(Source);
+        Create(Destination);
+        AddTask(Source, First);
+        AddTask(Destination, Second, start: false);
+        foreach (var iteration in new[] { Source, Destination })
+        {
+            var document = XDocument.Load(PathFor(iteration), LoadOptions.PreserveWhitespace);
+            document.AddFirst(new XComment("Preserve this document comment."));
+            document.Add(new XProcessingInstruction("fixture", "preserve-this"));
+            document.Root!.Element("task")!.Element("rationale")!.Value = "  \t ";
+            document.Save(PathFor(iteration));
+        }
+        Success("task", "transfer", "--iteration", Source, "--task", First, "--to-iteration", Destination,
+            "--expected-revision", Revision(Source), "--expected-to-revision", Revision(Destination),
+            "--successor-title", "Successor", "--summary", "Move work");
+        foreach (var iteration in new[] { Source, Destination })
+        {
+            var document = XDocument.Load(PathFor(iteration), LoadOptions.PreserveWhitespace);
+            Assert.AreEqual("Preserve this document comment.", document.Nodes().OfType<XComment>().Single().Value);
+            Assert.AreEqual("preserve-this", document.Nodes().OfType<XProcessingInstruction>().Single().Data);
+            Assert.IsTrue(document.Root!.Elements("task").All(t => t.Element("rationale")!.Value == "  \t "));
+        }
+        Success("validate");
+    }
+
+    [TestMethod]
+    [DataRow("created_at", 0)]
+    [DataRow("updated_at", 0)]
+    [DataRow("created_at", 10)]
+    [DataRow("updated_at", 10)]
+    [DataRow("updated_at", -1)]
+    public void ReviewNoteAndTransfer_PreserveFractionalTimestampLowerBounds(string lowerBoundAttribute, int futureMinutes)
+    {
+        Create(Source);
+        Create(Destination);
+        AddTask(Source, First, start: false);
+        var document = Read(Source);
+        var task = document.Element("task")!;
+        var lowerBound = futureMinutes == -1
+            ? new DateTimeOffset(9999, 12, 31, 23, 59, 59, 500, TimeSpan.Zero)
+            : DateTimeOffset.Parse(At(), CultureInfo.InvariantCulture).AddMinutes(futureMinutes).AddMilliseconds(500);
+        task.SetAttributeValue(lowerBoundAttribute, lowerBound.ToString("O", CultureInfo.InvariantCulture));
+        document.Save(PathFor(Source));
+        var clock = new TestClock(_start);
+        var workspace = Path.Combine(_root, ".dogdouspec");
+        var note = TaskReviewNote.Record(workspace, new TaskReviewNoteInput(First, "Review at the lower bound.", Source), clock: clock);
+        Assert.IsTrue(note.Success, string.Join("; ", note.Diagnostics.Select(d => d.Message)));
+        Assert.AreEqual(lowerBound, DateTimeOffset.Parse(note.Result!.OccurredAt, CultureInfo.InvariantCulture));
+        Success("task", "start", "--iteration", Source, "--task", First);
+        var transfer = TaskTransfer.Transfer(workspace, Source, First, Destination,
+            int.Parse(Revision(Source), CultureInfo.InvariantCulture), int.Parse(Revision(Destination), CultureInfo.InvariantCulture),
+            Id("fractional-transfer"), "20000101-fractional-successor", "Successor", "Move work", false, [], clock: clock);
+        Assert.IsTrue(transfer.Success, string.Join("; ", transfer.Diagnostics.Select(d => d.Message)));
+        Assert.AreEqual(lowerBound, DateTimeOffset.Parse((string)Read(Source).Element("task")!.Attribute("updated_at")!, CultureInfo.InvariantCulture));
+        Assert.AreEqual(lowerBound, DateTimeOffset.Parse((string)Read(Destination).Element("task")!.Attribute("created_at")!, CultureInfo.InvariantCulture));
+        Success("validate");
+    }
+
+    [TestMethod]
+    [DataRow("T", ".", "5")]
+    [DataRow("T", ".", "12345671")]
+    [DataRow(" ", ".", "12345671")]
+    [DataRow(" ", ",", "12345671")]
+    public void FractionalReviewNote_DoesNotBlockSubsequentTaskLifecycle(string separator, string decimalSeparator, string fraction)
+    {
+        Create(Source);
+        AddTask(Source, First, start: false);
+        var at = At().Replace("Z", "." + fraction + "Z");
+        string[] target = ["--iteration", Source, "--task", First];
+        Failure("INVALID_ARGUMENT", ["task", "review", "record", .. target, "--summary", "Invalid time.",
+            "--occurred-at", At().Replace("Z", ".100.900Z")]);
+        Success(["task", "review", "record", .. target, "--summary", "Note with a fractional event time.",
+            "--occurred-at", at.Replace("T", separator).Replace(".", decimalSeparator)]);
+        var earlierFraction = fraction == "5" ? ".1Z" : ".12345670Z";
+        Failure("INVALID_ARGUMENT", ["task", "start", .. target, "--occurred-at", At().Replace("Z", earlierFraction)]);
+        Success(["task", "start", .. target]);
+        Success(["task", "record", .. target, "--kind", "discussion", "--summary", "A follow-up record."]);
+        var block = Success(["task", "block", .. target, "--summary", "Hold briefly."]);
+        Success(["task", "resume", .. target, "--finding", (string)block.Element("record")!.Attribute("id")!, "--summary", "Ready."]);
+        Success(["task", "finish", .. target]);
+        var task = Read(Source).Element("task")!;
+        Assert.AreEqual("done", (string?)task.Attribute("status"));
+        Assert.AreEqual(at, (string?)task.Attribute("completed_at"));
+        Success("validate");
+    }
+
+    [TestMethod]
+    public void ReviewNote_UsesLatestSubTickBoundEvenInTheLastSecond()
+    {
+        Create(Source);
+        AddTask(Source, First, start: false);
+        var document = Read(Source);
+        var task = document.Element("task")!;
+        const string lowerBound = "9999-12-31T23:59:59.99999991Z";
+        task.SetAttributeValue("created_at", "9999-12-31T23:59:59.999999901Z");
+        task.SetAttributeValue("updated_at", lowerBound);
+        document.Save(PathFor(Source));
+        var clock = new TestClock(DateTime.SpecifyKind(DateTime.MaxValue.AddSeconds(-30), DateTimeKind.Utc));
+        var note = TaskReviewNote.Record(Path.Combine(_root, ".dogdouspec"), new TaskReviewNoteInput(First, "Latest exact time.", Source), clock: clock);
+        Assert.IsTrue(note.Success, string.Join("; ", note.Diagnostics.Select(d => d.Message)));
+        Assert.AreEqual(lowerBound, note.Result!.OccurredAt);
+        Assert.AreEqual(lowerBound, (string?)Read(Source).Element("task")!.Attribute("updated_at"));
+        Success("validate");
+    }
+
+    [TestMethod]
+    public void TaskStart_TimezoneLessArgumentRetainsLocalTimeAndFraction()
+    {
+        Create(Source);
+        AddTask(Source, First, start: false);
+        const string format = "yyyy-MM-ddTHH:mm:ss";
+        const string fraction = ".12345671";
+        var localSecond = DateTime.Now.AddSeconds(30).ToString(format, CultureInfo.InvariantCulture);
+        var utcSecond = DateTimeOffset.Parse(localSecond, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal)
+            .ToString(format, CultureInfo.InvariantCulture);
+        Success("task", "start", "--iteration", Source, "--task", First, "--occurred-at", localSecond + fraction);
+        Assert.AreEqual(utcSecond + fraction + "Z", (string?)Read(Source).Element("task")!.Attribute("updated_at"));
     }
 
     [TestMethod]

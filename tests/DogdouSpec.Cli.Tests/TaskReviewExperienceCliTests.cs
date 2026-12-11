@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Xml.Linq;
+using DogdouSpec.Core.Serialization;
 using DogdouSpec.Core.Workspace;
 
 namespace DogdouSpec.Cli.Tests;
@@ -106,6 +107,47 @@ public sealed class TaskReviewExperienceCliTests
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public void ReviewRecord_ReplaysLegacyWholeSecondAndNewExactReceipts(bool legacy, bool rollsOver)
+    {
+        var id = CreateTask();
+        const string format = "yyyy-MM-ddTHH:mm:ss";
+        var time = DateTimeOffset.UtcNow.AddSeconds(30);
+        var second = time.ToString(format, CultureInfo.InvariantCulture);
+        var fractionalTime = second + (rollsOver ? ".99999999Z" : ".5Z");
+        var storedTime = legacy ? time.AddSeconds(rollsOver ? 1 : 0).ToString(format, CultureInfo.InvariantCulture) + "Z" : fractionalTime;
+        string[] note = ["task", "review", "record", "--task", id, "--summary", "Independent check passed.",
+            "--operation-id", "20261028T090000Z-fractional-review"];
+        var applied = XElement.Parse(Succeed([.. note, "--occurred-at", storedTime]));
+        var recordId = (string)applied.Element("review-identity")!.Attribute("record_id")!;
+        if (legacy)
+        {
+            var document = XDocument.Load(TasksPath, LoadOptions.PreserveWhitespace);
+            var receipt = document.Descendants("record").Single(r => (string?)r.Attribute("id") == recordId);
+            receipt.Element("index")!.Elements("term").Single(t => (string?)t.Attribute("key") == "review-time-precision").Remove();
+            File.WriteAllText(TasksPath, ManagedDocumentSerializer.Serialize(document));
+        }
+        var before = File.ReadAllBytes(TasksPath);
+        var replay = XElement.Parse(Succeed([.. note, "--occurred-at", fractionalTime]));
+        Assert.AreEqual("true", (string?)replay.Attribute("already_applied"));
+        Assert.AreEqual(storedTime, (string?)replay.Element("review-identity")!.Attribute("occurred_at"));
+        if (!legacy)
+        {
+            var changed = Run([.. note, "--occurred-at", second + ".750Z"]);
+            Assert.AreEqual(4, changed.Exit, changed.Error);
+            StringAssert.Contains(changed.Error, "IDEMPOTENCY_CONFLICT");
+        }
+        note[6] = "Different review content.";
+        var changedText = Run([.. note, "--occurred-at", fractionalTime]);
+        Assert.AreEqual(4, changedText.Exit, changedText.Error);
+        StringAssert.Contains(changedText.Error, "IDEMPOTENCY_CONFLICT");
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(TasksPath));
+    }
+
+    [TestMethod]
     public void FormalReviewGuidance_ExplainsUnsupportedCommands_AndNotesDoNotApproveRequiredReview()
     {
         var ungated = CreateTask();
@@ -121,7 +163,9 @@ public sealed class TaskReviewExperienceCliTests
         StringAssert.Contains(wrongState.Error, "task review status");
         Succeed("task", "start", "--task", gated);
         Succeed("task", "verify", "--task", gated);
-        Succeed("task", "review", "record", "--task", gated, "--actor", "implementer", "--result", "approved", "--summary", "Caller-reported review outcome.");
+        var reviewAt = DateTimeOffset.UtcNow.AddMinutes(1).ToString("yyyy-MM-ddTHH:mm:ss'.500Z'", CultureInfo.InvariantCulture);
+        Succeed("task", "review", "record", "--task", gated, "--actor", "implementer", "--result", "approved",
+            "--summary", "Caller-reported review outcome.", "--occurred-at", reviewAt);
         var unfinished = Run("task", "finish", "--task", gated);
         StringAssert.Contains(unfinished.Error, "TASK_REVIEW_REQUIRED");
         StringAssert.Contains(unfinished.Error, "task review status");
@@ -133,6 +177,8 @@ public sealed class TaskReviewExperienceCliTests
         Assert.AreEqual("2", (string?)reviews.Attribute("total_records"));
         Assert.AreEqual("submission", (string?)reviews.Element("review")!.Attribute("source"));
         Succeed("task", "finish", "--task", gated);
+        Assert.AreEqual(DateTimeOffset.Parse(reviewAt, CultureInfo.InvariantCulture),
+            DateTimeOffset.Parse((string)Task(gated).Attribute("completed_at")!, CultureInfo.InvariantCulture));
     }
 
     [TestMethod]

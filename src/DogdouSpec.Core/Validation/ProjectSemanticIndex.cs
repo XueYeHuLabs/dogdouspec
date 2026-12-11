@@ -52,7 +52,8 @@ public sealed class ProjectSemanticIndex
 
     public static (bool Success, ProjectSemanticIndex? Index, IReadOnlyList<Diagnostic> Diagnostics) LoadConsistent(
         string workspaceRoot,
-        int maxRetries = 3)
+        int maxRetries = 3,
+        bool preserveWhitespace = false)
     {
         for (int attempt = 0; attempt < maxRetries; attempt++)
         {
@@ -74,7 +75,8 @@ public sealed class ProjectSemanticIndex
                     docWriteTimes[doc.FullPath] = File.GetLastWriteTimeUtc(doc.FullPath);
                     using var stream = File.OpenRead(doc.FullPath);
                     using var reader = SecureXmlReaderFactory.CreateReader(stream);
-                    var xDoc = XDocument.Load(reader, LoadOptions.SetLineInfo);
+                    var options = LoadOptions.SetLineInfo | (preserveWhitespace ? LoadOptions.PreserveWhitespace : LoadOptions.None);
+                    var xDoc = XDocument.Load(reader, options);
                     parsedDocs.Add((doc, xDoc));
                 }
                 catch (Exception ex)

@@ -216,6 +216,10 @@ public sealed class BacklogCliTests
         {
             new[] { "backlog", "record", "--id", id },
             new[] { "backlog", "record", "--id", id, "--summary", " " },
+            new[] { "backlog", "record", "--id", id, "--summary", "bad\u0001note" },
+            new[] { "backlog", "record", "--id", id, "--summary", "Note", "--check-result", "passed", "--check-command", "bad\u0001command" },
+            new[] { "backlog", "add", "--kind", "research", "--summary", "bad\u0001summary", "--statement", "Investigate.",
+                "--rationale", "Deferred.", "--impact", "Usability.", "--source-iteration", "20260823-xpath-core", "--review-condition", "Review." },
             new[] { "backlog", "record", "--id", id, "--summary", "Note", "--check-command", "cmd" },
             new[] { "backlog", "complete", "--id", id, "--check-exit-code", "0", "--check-result", "passed" },
             new[] { "backlog", "cancel", "--id", id, "--summary", "" }
@@ -224,6 +228,7 @@ public sealed class BacklogCliTests
             var result = RunCli([.. arguments, "--workspace-root", _tempDir, "--format", "xml"]);
             Assert.AreEqual(2, result.ExitCode, result.Stderr);
             Assert.AreEqual(string.Empty, result.Stdout);
+            Assert.AreEqual("INVALID_ARGUMENT", (string?)XElement.Parse(result.Stderr).Element("diagnostic")!.Attribute("code"));
             CollectionAssert.AreEqual(before, File.ReadAllBytes(BacklogPath));
         }
     }

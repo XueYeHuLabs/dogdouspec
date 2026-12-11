@@ -205,8 +205,9 @@ public static class SchemaCommand
             var (success, status, diagnostics) = WorkspaceSchemaCopies.Inspect(workspace, version);
             if (!success || status == null)
             {
-                Console.Error.Write(new DiagnosticsEnvelope("schema diff", diagnostics).Format(format));
-                return 2;
+                var envelope = new DiagnosticsEnvelope("schema diff", diagnostics);
+                Console.Error.Write(envelope.Format(format));
+                return envelope.GetExitCode();
             }
             try
             {
@@ -226,8 +227,9 @@ public static class SchemaCommand
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
-                Console.Error.Write(new DiagnosticsEnvelope("schema diff", Diagnostic.Error(DiagnosticCodes.FilesystemError, ex.Message)).Format(format));
-                return 2;
+                var envelope = new DiagnosticsEnvelope("schema diff", Diagnostic.Error(DiagnosticCodes.FilesystemError, ex.Message));
+                Console.Error.Write(envelope.Format(format));
+                return envelope.GetExitCode();
             }
         });
         return command;

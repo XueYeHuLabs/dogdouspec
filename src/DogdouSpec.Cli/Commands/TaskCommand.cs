@@ -640,10 +640,10 @@ public static class TaskCommand
                     return envelope.GetExitCode();
                 }
 
-                var nowUtc = TaskTimestampPolicy.Automatic(taskElement, DateTimeOffset.UtcNow);
-                var isoTime = nowUtc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-                var opId = $"{nowUtc:yyyyMMddTHHmmssZ}-taskrev-{Guid.NewGuid():N}";
-                var recId = $"{nowUtc:yyyyMMddTHHmmssZ}-record-revise-{Guid.NewGuid():N}";
+                var nowUtc = TaskTimestampPolicy.AutomaticMutationTime(taskElement, DateTimeOffset.UtcNow);
+                var isoTime = nowUtc.Utc;
+                var opId = $"{nowUtc.IdPrefix}-taskrev-{Guid.NewGuid():N}";
+                var recId = $"{nowUtc.IdPrefix}-record-revise-{Guid.NewGuid():N}";
                 var revSummary = summary ?? $"Revised task {taskId}.";
 
                 var scopeSb = new StringBuilder();
@@ -692,7 +692,7 @@ public static class TaskCommand
                     constraintsSb.AppendLine("  <add_constraints>");
                     for (int i = 0; i < addConstraints.Length; i++)
                     {
-                        var conId = $"{nowUtc:yyyyMMddTHHmmssZ}-con-{Guid.NewGuid():N}";
+                        var conId = $"{nowUtc.IdPrefix}-con-{Guid.NewGuid():N}";
                         constraintsSb.AppendLine(CultureInfo.InvariantCulture, $"    <constraint id=\"{conId}\">{SecurityElement.Escape(addConstraints[i])}</constraint>");
                     }
                     constraintsSb.AppendLine("  </add_constraints>");
@@ -704,7 +704,7 @@ public static class TaskCommand
                     criteriaSb.AppendLine("  <add_acceptance>");
                     for (int i = 0; i < addCriteria.Length; i++)
                     {
-                        var critId = $"{nowUtc:yyyyMMddTHHmmssZ}-crit-{Guid.NewGuid():N}";
+                        var critId = $"{nowUtc.IdPrefix}-crit-{Guid.NewGuid():N}";
                         criteriaSb.AppendLine(CultureInfo.InvariantCulture, $"    <criterion id=\"{critId}\" status=\"pending\">{SecurityElement.Escape(addCriteria[i])}</criterion>");
                     }
                     criteriaSb.AppendLine("  </add_acceptance>");
@@ -1667,10 +1667,10 @@ public static class TaskCommand
             var expectedRev = resolvedRev;
 
             var occurredAt = parse.GetValue(occurredAtOption);
-            DateTimeOffset nowUtc;
+            TaskEventTime nowUtc;
             if (!string.IsNullOrWhiteSpace(occurredAt))
             {
-                if (!DateTimeOffset.TryParse(occurredAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out nowUtc))
+                if (!TaskEventTime.TryParse(occurredAt, out nowUtc, assumeUniversal: false))
                 {
                     Console.Error.Write(new DiagnosticsEnvelope("task review approve", Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"Invalid occurred-at timestamp '{occurredAt}'. Expected ISO 8601 UTC format.")).Format(format));
                     return 2;
@@ -1686,11 +1686,11 @@ public static class TaskCommand
                     return failure.GetExitCode();
                 }
                 var currentTask = snapshot.AllTasks.FirstOrDefault(t => t.Id == taskId && t.Document.IterationId == iterId);
-                nowUtc = currentTask == null ? DateTimeOffset.UtcNow : TaskTimestampPolicy.Automatic(currentTask.Element, DateTimeOffset.UtcNow);
+                nowUtc = TaskTimestampPolicy.AutomaticMutationTime(currentTask?.Element, DateTimeOffset.UtcNow);
             }
-            var isoTime = nowUtc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-            var opId = $"{nowUtc:yyyyMMddTHHmmssZ}-taskrev-{Guid.NewGuid():N}";
-            var subId = $"{nowUtc:yyyyMMddTHHmmssZ}-sub-{Guid.NewGuid():N}";
+            var isoTime = nowUtc.Utc;
+            var opId = $"{nowUtc.IdPrefix}-taskrev-{Guid.NewGuid():N}";
+            var subId = $"{nowUtc.IdPrefix}-sub-{Guid.NewGuid():N}";
             var actor = parse.GetValue(actorOption) ?? "reviewer";
             var summary = parse.GetValue(summaryOption) ?? $"Approved task review for {taskId}.";
 
@@ -1762,10 +1762,10 @@ public static class TaskCommand
             var expectedRev = resolvedRev;
 
             var occurredAt = parse.GetValue(occurredAtOption);
-            DateTimeOffset nowUtc;
+            TaskEventTime nowUtc;
             if (!string.IsNullOrWhiteSpace(occurredAt))
             {
-                if (!DateTimeOffset.TryParse(occurredAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out nowUtc))
+                if (!TaskEventTime.TryParse(occurredAt, out nowUtc, assumeUniversal: false))
                 {
                     Console.Error.Write(new DiagnosticsEnvelope("task review request-changes", Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"Invalid occurred-at timestamp '{occurredAt}'. Expected ISO 8601 UTC format.")).Format(format));
                     return 2;
@@ -1781,12 +1781,12 @@ public static class TaskCommand
                     return failure.GetExitCode();
                 }
                 var currentTask = snapshot.AllTasks.FirstOrDefault(t => t.Id == taskId && t.Document.IterationId == iterId);
-                nowUtc = currentTask == null ? DateTimeOffset.UtcNow : TaskTimestampPolicy.Automatic(currentTask.Element, DateTimeOffset.UtcNow);
+                nowUtc = TaskTimestampPolicy.AutomaticMutationTime(currentTask?.Element, DateTimeOffset.UtcNow);
             }
-            var isoTime = nowUtc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-            var opId = $"{nowUtc:yyyyMMddTHHmmssZ}-taskrev-{Guid.NewGuid():N}";
-            var subId = $"{nowUtc:yyyyMMddTHHmmssZ}-sub-{Guid.NewGuid():N}";
-            var findingId = parse.GetValue(findingIdOption) ?? $"{nowUtc:yyyyMMddTHHmmssZ}-finding-{Guid.NewGuid():N}";
+            var isoTime = nowUtc.Utc;
+            var opId = $"{nowUtc.IdPrefix}-taskrev-{Guid.NewGuid():N}";
+            var subId = $"{nowUtc.IdPrefix}-sub-{Guid.NewGuid():N}";
+            var findingId = parse.GetValue(findingIdOption) ?? $"{nowUtc.IdPrefix}-finding-{Guid.NewGuid():N}";
             var actor = parse.GetValue(actorOption) ?? "reviewer";
             var summary = parse.GetValue(summaryOption)!;
             var impact = parse.GetValue(impactOption) ?? summary;
@@ -1881,10 +1881,10 @@ public static class TaskCommand
 
             var taskElem = tasksDoc.Descendants("task").FirstOrDefault(t => string.Equals((string?)t.Attribute("id"), taskId, StringComparison.Ordinal));
             var occurredAt = parse.GetValue(occurredAtOption);
-            DateTimeOffset nowUtc;
+            TaskEventTime nowUtc;
             if (!string.IsNullOrWhiteSpace(occurredAt))
             {
-                if (!DateTimeOffset.TryParse(occurredAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out nowUtc))
+                if (!TaskEventTime.TryParse(occurredAt, out nowUtc, assumeUniversal: false))
                 {
                     Console.Error.Write(new DiagnosticsEnvelope("task start", Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"Invalid occurred-at timestamp '{occurredAt}'. Expected ISO 8601 UTC format.")).Format(format));
                     return 2;
@@ -1892,11 +1892,11 @@ public static class TaskCommand
             }
             else
             {
-                nowUtc = TaskTimestampPolicy.Automatic(taskElem ?? new XElement("task"), DateTimeOffset.UtcNow);
+                nowUtc = TaskTimestampPolicy.AutomaticMutationTime(taskElem, DateTimeOffset.UtcNow);
             }
-            var isoTime = nowUtc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-            var opId = $"{nowUtc:yyyyMMddTHHmmssZ}-taskstart-{Guid.NewGuid():N}";
-            var recId = $"{nowUtc:yyyyMMddTHHmmssZ}-record-start-{Guid.NewGuid():N}";
+            var isoTime = nowUtc.Utc;
+            var opId = $"{nowUtc.IdPrefix}-taskstart-{Guid.NewGuid():N}";
+            var recId = $"{nowUtc.IdPrefix}-record-start-{Guid.NewGuid():N}";
             var actor = parse.GetValue(actorOption) ?? "agent";
             var summary = parse.GetValue(summaryOption) ?? $"Started task {taskId}.";
 
@@ -2016,10 +2016,10 @@ public static class TaskCommand
             }
 
             var occurredAt = parse.GetValue(occurredAtOption);
-            DateTimeOffset nowUtc;
+            TaskEventTime nowUtc;
             if (!string.IsNullOrWhiteSpace(occurredAt))
             {
-                if (!DateTimeOffset.TryParse(occurredAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out nowUtc))
+                if (!TaskEventTime.TryParse(occurredAt, out nowUtc, assumeUniversal: false))
                 {
                     Console.Error.Write(new DiagnosticsEnvelope("task verify", Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"Invalid occurred-at timestamp '{occurredAt}'. Expected ISO 8601 UTC format.")).Format(format));
                     return 2;
@@ -2027,21 +2027,11 @@ public static class TaskCommand
             }
             else
             {
-                nowUtc = DateTimeOffset.UtcNow;
-                var taskCreatedAtStr = (string?)taskElem?.Attribute("created_at");
-                if (!string.IsNullOrWhiteSpace(taskCreatedAtStr) && DateTimeOffset.TryParse(taskCreatedAtStr, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var parsedCreated) && nowUtc < parsedCreated)
-                {
-                    nowUtc = parsedCreated;
-                }
-                var taskUpdatedAtStr = (string?)taskElem?.Attribute("updated_at");
-                if (!string.IsNullOrWhiteSpace(taskUpdatedAtStr) && DateTimeOffset.TryParse(taskUpdatedAtStr, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var parsedUpdated) && nowUtc < parsedUpdated)
-                {
-                    nowUtc = parsedUpdated;
-                }
+                nowUtc = TaskTimestampPolicy.AutomaticMutationTime(taskElem, DateTimeOffset.UtcNow);
             }
-            var isoTime = nowUtc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-            var opId = $"{nowUtc:yyyyMMddTHHmmssZ}-taskverify-{Guid.NewGuid():N}";
-            var recId = $"{nowUtc:yyyyMMddTHHmmssZ}-record-verify-{Guid.NewGuid():N}";
+            var isoTime = nowUtc.Utc;
+            var opId = $"{nowUtc.IdPrefix}-taskverify-{Guid.NewGuid():N}";
+            var recId = $"{nowUtc.IdPrefix}-record-verify-{Guid.NewGuid():N}";
             var actor = parse.GetValue(actorOption) ?? "agent";
             var summary = parse.GetValue(summaryOption) ?? $"Verified task {taskId}.";
 
@@ -2193,10 +2183,10 @@ public static class TaskCommand
             var summary = parse.GetValue(summaryOption) ?? $"Completed task {taskId}.";
 
             var occurredAt = parse.GetValue(occurredAtOption);
-            DateTimeOffset nowUtc;
+            TaskEventTime nowUtc;
             if (!string.IsNullOrWhiteSpace(occurredAt))
             {
-                if (!DateTimeOffset.TryParse(occurredAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out nowUtc))
+                if (!TaskEventTime.TryParse(occurredAt, out nowUtc, assumeUniversal: false))
                 {
                     Console.Error.Write(new DiagnosticsEnvelope("task finish", Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"Invalid occurred-at timestamp '{occurredAt}'. Expected ISO 8601 UTC format.")).Format(format));
                     return 2;
@@ -2204,26 +2194,16 @@ public static class TaskCommand
             }
             else
             {
-                nowUtc = DateTimeOffset.UtcNow;
-                var taskCreatedAtStr = (string?)taskElem.Attribute("created_at");
-                if (!string.IsNullOrWhiteSpace(taskCreatedAtStr) && DateTimeOffset.TryParse(taskCreatedAtStr, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var parsedCreated) && nowUtc < parsedCreated)
-                {
-                    nowUtc = parsedCreated;
-                }
-                var taskUpdatedAtStr = (string?)taskElem.Attribute("updated_at");
-                if (!string.IsNullOrWhiteSpace(taskUpdatedAtStr) && DateTimeOffset.TryParse(taskUpdatedAtStr, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var parsedUpdated) && nowUtc < parsedUpdated)
-                {
-                    nowUtc = parsedUpdated;
-                }
+                nowUtc = TaskTimestampPolicy.AutomaticMutationTime(taskElem, DateTimeOffset.UtcNow);
             }
 
             // Step 1: If pending, transition to in-progress (start)
             if (string.Equals(currentStatus, "pending", StringComparison.OrdinalIgnoreCase))
             {
                 var stepTime = nowUtc;
-                var isoTime = stepTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-                var opId = $"{stepTime:yyyyMMddTHHmmssZ}-taskstart-{Guid.NewGuid():N}";
-                var recId = $"{stepTime:yyyyMMddTHHmmssZ}-record-start-{Guid.NewGuid():N}";
+                var isoTime = stepTime.Utc;
+                var opId = $"{stepTime.IdPrefix}-taskstart-{Guid.NewGuid():N}";
+                var recId = $"{stepTime.IdPrefix}-record-start-{Guid.NewGuid():N}";
 
                 var startReqXml = $"""
 <?xml version="1.0" encoding="utf-8"?>
@@ -2263,9 +2243,9 @@ public static class TaskCommand
             if (string.Equals(currentStatus, "in-progress", StringComparison.OrdinalIgnoreCase))
             {
                 var stepTime = nowUtc;
-                var isoTime = stepTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-                var opId = $"{stepTime:yyyyMMddTHHmmssZ}-taskverify-{Guid.NewGuid():N}";
-                var recId = $"{stepTime:yyyyMMddTHHmmssZ}-record-verify-{Guid.NewGuid():N}";
+                var isoTime = stepTime.Utc;
+                var opId = $"{stepTime.IdPrefix}-taskverify-{Guid.NewGuid():N}";
+                var recId = $"{stepTime.IdPrefix}-record-verify-{Guid.NewGuid():N}";
 
                 var verifyCovers = new StringBuilder();
                 if (coversList.Count > 0)
@@ -2315,9 +2295,9 @@ public static class TaskCommand
             // Step 3: Transition verification to done (complete)
             {
                 var stepTime = nowUtc;
-                var isoTime = stepTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-                var opId = $"{stepTime:yyyyMMddTHHmmssZ}-taskcomplete-{Guid.NewGuid():N}";
-                var compRecId = $"{stepTime:yyyyMMddTHHmmssZ}-record-complete-{Guid.NewGuid():N}";
+                var isoTime = stepTime.Utc;
+                var opId = $"{stepTime.IdPrefix}-taskcomplete-{Guid.NewGuid():N}";
+                var compRecId = $"{stepTime.IdPrefix}-record-complete-{Guid.NewGuid():N}";
 
                 var criteriaSb = new StringBuilder();
                 if (taskCriteria.Count > 0)

@@ -174,7 +174,7 @@ public static class TaskUpdater
         var actor = reqRoot.Attribute("actor")?.Value;
         var occurredAt = reqRoot.Attribute("occurred_at")?.Value;
 
-        if (string.IsNullOrWhiteSpace(occurredAt) || !IsValidUtcTimestamp(occurredAt, out var reqOccurredAt))
+        if (string.IsNullOrWhiteSpace(occurredAt) || !TaskEventTime.TryParseUtc(occurredAt, out var reqOccurredAt))
         {
             return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"task-update @occurred_at '{occurredAt}' must be a valid UTC timestamp ending with 'Z'.", normDocPath) });
         }
@@ -206,7 +206,7 @@ public static class TaskUpdater
             }
 
             var recCreatedAt = rec.Attribute("created_at")?.Value;
-            if (string.IsNullOrWhiteSpace(recCreatedAt) || !IsValidUtcTimestamp(recCreatedAt, out _))
+            if (!TaskEventTime.TryParseUtc(recCreatedAt, out _))
             {
                 return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"Record '{recId}' @created_at '{recCreatedAt}' must be a valid UTC timestamp ending with 'Z'.", normDocPath) });
             }
@@ -537,16 +537,14 @@ public static class TaskUpdater
 
         var taskCreatedAtStr = targetTask.Attribute("created_at")?.Value;
         if (!string.IsNullOrWhiteSpace(taskCreatedAtStr) &&
-            DateTimeOffset.TryParse(taskCreatedAtStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var taskCreatedAt) &&
-            reqOccurredAt < taskCreatedAt)
+            TaskEventTime.TryParse(taskCreatedAtStr, out var taskCreatedAt) && reqOccurredAt.CompareTo(taskCreatedAt) < 0)
         {
             return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"task-update @occurred_at '{occurredAt}' cannot be earlier than task created_at '{taskCreatedAtStr}'. Minimal acceptable timestamp is '{taskCreatedAtStr}'.", normDocPath) });
         }
 
         var taskUpdatedAtStr = targetTask.Attribute("updated_at")?.Value;
         if (!string.IsNullOrWhiteSpace(taskUpdatedAtStr) &&
-            DateTimeOffset.TryParse(taskUpdatedAtStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var taskUpdatedAt) &&
-            reqOccurredAt < taskUpdatedAt)
+            TaskEventTime.TryParse(taskUpdatedAtStr, out var taskUpdatedAt) && reqOccurredAt.CompareTo(taskUpdatedAt) < 0)
         {
             return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"task-update @occurred_at '{occurredAt}' cannot be earlier than current task updated_at '{taskUpdatedAtStr}'. Minimal acceptable timestamp is '{taskUpdatedAtStr}'.", normDocPath) });
         }
@@ -925,27 +923,6 @@ public static class TaskUpdater
             version,
             readPreconditions: extraReadPreconditions,
             dryRun: dryRun);
-    }
-
-    private static bool IsValidUtcTimestamp(string? value, out DateTimeOffset dto)
-    {
-        dto = default;
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return false;
-        }
-
-        if (!value.EndsWith('Z'))
-        {
-            return false;
-        }
-
-        if (!DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out dto))
-        {
-            return false;
-        }
-
-        return dto.Offset == TimeSpan.Zero;
     }
 
     private static (bool IsLegal, string? TargetStatus, Diagnostic? Error) ValidateTransition(

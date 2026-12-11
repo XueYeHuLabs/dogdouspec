@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using DogdouSpec.Core.Diagnostics;
 using DogdouSpec.Core.Progression;
@@ -75,6 +76,18 @@ public static class TaskRecord
         }
         if (checks?.Any(c => string.IsNullOrWhiteSpace(c.Kind) || string.IsNullOrWhiteSpace(c.Summary) || c.Result is not ("passed" or "failed" or "skipped")) == true)
             return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, "Checks require kind, summary and a passed, failed or skipped result.") });
+
+        string?[] text = [actor, summary, context, impact, outcome, operationId, recordId, .. covers ?? [], .. resolve ?? [],
+            .. (checks ?? []).SelectMany(check => new[] { check.Kind, check.Summary, check.Command })];
+        try
+        {
+            foreach (var value in text)
+                if (value != null) XmlConvert.VerifyXmlChars(value);
+        }
+        catch (XmlException)
+        {
+            return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, "Task record arguments contain unsupported XML characters.") });
+        }
 
         var (discoverSuccess, root, discoverError) = WorkspaceDiscovery.FindWorkspaceRoot(workspaceRoot, Environment.CurrentDirectory);
         if (!discoverSuccess || discoverError != null)
@@ -152,33 +165,25 @@ public static class TaskRecord
             return (false, null, new[] { revErr ?? Diagnostic.Error(DiagnosticCodes.RevisionConflict, "Failed to resolve expected revision.") });
         }
 
-        DateTimeOffset recordTime;
+        TaskEventTime recordTime;
         if (!string.IsNullOrWhiteSpace(occurredAt))
         {
-            if (!DateTimeOffset.TryParse(occurredAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out recordTime))
+            if (!DateTimeOffset.TryParse(occurredAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var legacyTime))
             {
                 return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"Invalid occurred-at timestamp '{occurredAt}'. Expected ISO 8601 UTC format (e.g. 2026-09-25T12:00:00Z).") });
             }
+            // Preserve the released parser and whole-second format for explicit
+            // record times so existing operation and record IDs remain replayable.
+            recordTime = TaskEventTime.FromClock(legacyTime, wholeSecond: true);
         }
         else
         {
-            recordTime = clock.UtcNow;
-            var taskCreatedAtStr = (string?)taskElem.Attribute("created_at");
-            if (!string.IsNullOrWhiteSpace(taskCreatedAtStr) && DateTimeOffset.TryParse(taskCreatedAtStr, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var parsedCreated) && recordTime < parsedCreated)
-            {
-                recordTime = parsedCreated;
-            }
-
-            var taskUpdatedAtStr = (string?)taskElem.Attribute("updated_at");
-            if (!string.IsNullOrWhiteSpace(taskUpdatedAtStr) && DateTimeOffset.TryParse(taskUpdatedAtStr, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var parsedUpdated) && recordTime < parsedUpdated)
-            {
-                recordTime = parsedUpdated;
-            }
+            recordTime = TaskTimestampPolicy.AutomaticMutationTime(taskElem, clock.UtcNow);
         }
 
-        var isoTime = recordTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-        var opId = !string.IsNullOrWhiteSpace(operationId) ? operationId.Trim() : $"{recordTime:yyyyMMddTHHmmssZ}-taskrecord-{Guid.NewGuid():N}";
-        var recId = !string.IsNullOrWhiteSpace(recordId) ? recordId.Trim() : $"{recordTime:yyyyMMddTHHmmssZ}-record-{normalizedKind}-{Guid.NewGuid():N}";
+        var isoTime = recordTime.Utc;
+        var opId = !string.IsNullOrWhiteSpace(operationId) ? operationId.Trim() : $"{recordTime.IdPrefix}-taskrecord-{Guid.NewGuid():N}";
+        var recId = !string.IsNullOrWhiteSpace(recordId) ? recordId.Trim() : $"{recordTime.IdPrefix}-record-{normalizedKind}-{Guid.NewGuid():N}";
         var recordedByAttribute = recordedBy == null ? "" : $" recorded_by=\"{SecurityElement.Escape(recordedBy)}\"";
 
         // Build resolve-records section if resolve targets specified

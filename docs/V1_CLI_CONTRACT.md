@@ -695,7 +695,8 @@ the file and return a filesystem diagnostic without partial stdout; inputs must
 be UTF-8 text representable in XML. XML diff payloads preserve carriage returns
 through entity references. Sync receipts list local customizations only when
 their content differs from the target being written, including preexisting local
-files at newly managed paths. Absolute receipt paths use platform separators.
+files at newly managed paths. Without a usable baseline, differing files are
+listed with `provenance="unknown-provenance"`. Absolute receipt paths use platform separators.
 
 `guide --file` selects one embedded document, while `--all` remains available
 for the whole guide. They are mutually exclusive. Export writes UTF-8 files;

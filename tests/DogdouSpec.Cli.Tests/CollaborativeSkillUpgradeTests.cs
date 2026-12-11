@@ -126,11 +126,58 @@ public sealed class CollaborativeSkillUpgradeTests
         Assert.AreEqual(0, Run("skill", "record", "--summary", "Legacy customization without a known baseline.", "--output-dir", _skill).ExitCode);
         Assert.IsNull(XDocument.Load(StatePath).Root!.Element("baseline"));
         Assert.AreEqual("unknown", (string?)Status().Attribute("automatic_upgrade"));
-        Sync(force: true);
+        var sync = Run("skill", "sync", "--force", "--output-dir", _skill, "--format", "xml");
+        Assert.AreEqual(0, sync.ExitCode, sync.Stderr);
+        var overwritten = XElement.Parse(sync.Stdout).Element("replaced-local-changes")!.Elements("file").Single();
+        Assert.AreEqual("SKILL.md", (string?)overwritten.Attribute("path"));
+        Assert.AreEqual("unknown-provenance", (string?)overwritten.Attribute("provenance"));
+        Assert.IsFalse(File.ReadAllText(Path.Combine(_skill, "SKILL.md")).Contains("Unrecorded local guidance.", StringComparison.Ordinal));
         File.AppendAllText(Path.Combine(_skill, "SKILL.md"), "\nAnother change with no history record.\n");
         Sync(force: true);
         Assert.AreEqual(0, Run("skill", "status", "--output-dir", _skill).ExitCode);
         Assert.AreEqual(1, XDocument.Load(StatePath).Root!.Element("history")!.Elements("record").Count());
+    }
+
+    [TestMethod]
+    public void SkillRecord_InvalidSummaryReturnsXmlDiagnosticWithoutWriting()
+    {
+        Sync();
+        var before = Snapshot(_skill);
+        var result = Run("skill", "record", "--summary", "bad\u0001summary", "--output-dir", _skill, "--format", "xml");
+        Assert.AreEqual(2, result.ExitCode, result.Stderr);
+        Assert.AreEqual(string.Empty, result.Stdout);
+        Assert.AreEqual("INVALID_ARGUMENT", (string?)XElement.Parse(result.Stderr).Element("diagnostic")!.Attribute("code"));
+        AssertSnapshot(before, _skill);
+    }
+
+    [TestMethod]
+    public async Task SkillMetadata_ReadersAndWritersPreserveAllRecords()
+    {
+        Sync();
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var summaries = Enumerable.Range(1, 24).Select(n => $"Concurrent record {n}.").ToArray();
+        var writers = summaries.Select(summary => Task.Run(async () =>
+        {
+            await start.Task;
+            using var lease = SkillStateStore.AcquireWriter(_skill);
+            var state = SkillStateStore.Read(_skill);
+            SkillStateStore.AddRecord(state, summary);
+            SkillStateStore.Write(_skill, state);
+        })).ToArray();
+        var readers = Enumerable.Range(1, 12).Select(_ => Task.Run(async () =>
+        {
+            await start.Task;
+            for (int i = 0; i < 8; i++)
+            {
+                var state = SkillStateStore.Read(_skill);
+                Assert.IsNotNull(state.Root!.Element("baseline"));
+                Assert.IsNotNull(state.Root.Element("history"));
+            }
+        })).ToArray();
+        start.SetResult();
+        await Task.WhenAll(writers.Concat(readers));
+        var finalState = SkillStateStore.Read(_skill);
+        CollectionAssert.AreEquivalent(summaries, finalState.Descendants("record").Select(r => r.Element("summary")!.Value).ToArray());
     }
 
     [TestMethod]
@@ -268,11 +315,73 @@ public sealed class CollaborativeSkillUpgradeTests
         File.WriteAllBytes(invalidPath, utf16WithoutBom ? Encoding.Unicode.GetBytes("local text\n") : [0xff, 0xfe, 0x80]);
         var before = Snapshot(_root);
         var result = Run(arguments);
-        Assert.AreEqual(2, result.ExitCode);
+        Assert.AreEqual(6, result.ExitCode);
         Assert.AreEqual(string.Empty, result.Stdout, "Failed comparisons must not emit incomplete diffs.");
         Assert.IsTrue(result.Stderr.Contains("FILESYSTEM_ERROR", StringComparison.Ordinal), result.Stderr);
         Assert.IsTrue(result.Stderr.Contains(Path.GetFullPath(invalidPath), StringComparison.Ordinal), result.Stderr);
         AssertSnapshot(before, _root);
+    }
+
+    [TestMethod]
+    public void SkillRootReparsePoint_RejectsReadsWritesAndWorkspaceInitWithoutChangingTarget()
+    {
+        Sync();
+        var target = Path.Combine(_root, "external-skill");
+        Directory.Move(_skill, target);
+        if (OperatingSystem.IsWindows())
+        {
+            var start = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{_skill}\" \"{target}\"")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+            };
+            using var process = Process.Start(start)!;
+            Assert.IsTrue(process.WaitForExit(30000));
+            Assert.AreEqual(0, process.ExitCode, process.StandardError.ReadToEnd());
+        }
+        else Directory.CreateSymbolicLink(_skill, target);
+        try
+        {
+            var before = Snapshot(target);
+            foreach (var action in new[] { "status", "diff", "record", "records", "sync", "export" })
+            {
+                var args = new List<string> { "skill", action, "--output-dir", _skill, "--format", "xml" };
+                if (action == "record") args.AddRange(["--summary", "Must not be recorded."]);
+                if (action == "sync") args.Add("--force");
+                var result = Run([.. args]);
+                Assert.AreEqual(6, result.ExitCode, action + ": " + result.Stderr);
+                Assert.AreEqual(string.Empty, result.Stdout);
+                Assert.AreEqual("FILESYSTEM_ERROR", (string?)XElement.Parse(result.Stderr).Element("diagnostic")!.Attribute("code"));
+                AssertSnapshot(before, target);
+            }
+            var initialized = WorkspaceInitializer.Initialize(_root, _root);
+            Assert.IsFalse(initialized.Success);
+            Assert.IsFalse(Directory.Exists(Path.Combine(_root, ".dogdouspec")), "Failed init must roll back its newly created workspace.");
+            AssertSnapshot(before, target);
+        }
+        finally
+        {
+            Directory.Delete(_skill);
+        }
+    }
+
+    [TestMethod]
+    public void FilesystemFailures_ReturnExitCodeSixFromSkillStatusAndSchemaDiffInspection()
+    {
+        Sync();
+        File.WriteAllText(Path.Combine(_skill, "SKILL.md"), new string('x', SkillInspection.MaximumFileBytes + 1));
+        var status = Run("skill", "status", "--output-dir", _skill, "--format", "xml");
+        Assert.AreEqual(6, status.ExitCode);
+        Assert.AreEqual("FILESYSTEM_ERROR", (string?)XElement.Parse(status.Stderr).Element("diagnostic")!.Attribute("code"));
+
+        var initialized = WorkspaceInitializer.Initialize(_root, _root);
+        Assert.IsTrue(initialized.Success, initialized.Error?.Message);
+        var schema = Path.Combine(initialized.WorkspaceRoot, "_schema");
+        Directory.Move(schema, schema + "-backup");
+        File.WriteAllText(schema, "A file blocks the schema directory.");
+        var diff = Run("schema", "diff", "--workspace-root", _root, "--format", "xml");
+        Assert.AreEqual(6, diff.ExitCode);
+        Assert.AreEqual("FILESYSTEM_ERROR", (string?)XElement.Parse(diff.Stderr).Element("diagnostic")!.Attribute("code"));
+        Assert.AreEqual(string.Empty, diff.Stdout);
     }
 
     [TestMethod]

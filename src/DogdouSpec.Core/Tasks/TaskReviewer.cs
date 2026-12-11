@@ -81,7 +81,7 @@ public static class TaskReviewer
         var operationId = (string?)root.Attribute("id") ?? string.Empty;
         var actor = (string?)root.Attribute("actor") ?? string.Empty;
         var occurredAtRaw = (string?)root.Attribute("occurred_at");
-        var occurredAt = NormalizeTime(occurredAtRaw);
+        var occurredAt = TaskEventTime.TryParseUtc(occurredAtRaw, out var reviewTime) ? reviewTime.Utc : null;
         var submissionRequest = root.Element("submission")!;
         var submissionId = (string?)submissionRequest.Attribute("id") ?? string.Empty;
         var disposition = (string?)submissionRequest.Attribute("disposition") ?? string.Empty;
@@ -89,7 +89,7 @@ public static class TaskReviewer
         var summary = submissionRequest.Element("summary")?.Value ?? string.Empty;
         var impact = submissionRequest.Element("impact")?.Value;
         var recordId = disposition == "changes-requested" ? findingId! : submissionId + "-record";
-        if (occurredAt == null || !occurredAtRaw!.EndsWith('Z') || string.IsNullOrWhiteSpace(summary))
+        if (occurredAt == null || string.IsNullOrWhiteSpace(summary))
         {
             return Failure(DiagnosticCodes.InvalidArgument, "Review occurred_at and summary must be valid and non-empty.");
         }
@@ -230,13 +230,10 @@ public static class TaskReviewer
         }
         var timestampError = TaskTimestampPolicy.ValidateRequest(root, clock, tasksRelative, task);
         if (timestampError != null) return (false, null, new[] { timestampError });
-        var reviewTime = DateTimeOffset.Parse(occurredAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
         foreach (var attributeName in new[] { "created_at", "updated_at" })
         {
             var taskTimeRaw = (string?)task.Attribute(attributeName);
-            if (!string.IsNullOrWhiteSpace(taskTimeRaw) &&
-                DateTimeOffset.TryParse(taskTimeRaw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var taskTime) &&
-                reviewTime < taskTime)
+            if (TaskEventTime.TryParse(taskTimeRaw, out var taskTime) && reviewTime.CompareTo(taskTime) < 0)
             {
                 return Failure(DiagnosticCodes.InvalidArgument,
                     $"task-review @occurred_at '{occurredAt}' cannot be earlier than task {attributeName} '{taskTimeRaw}'. Minimal acceptable timestamp is '{taskTimeRaw}'.");
@@ -347,12 +344,6 @@ public static class TaskReviewer
 
     private static bool TryRevision(XDocument document, out int revision) =>
         int.TryParse(document.Root?.Attribute("revision")?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out revision) && revision > 0;
-
-    private static string? NormalizeTime(string? raw) =>
-        DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture,
-            DateTimeStyles.AllowWhiteSpaces | DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var value)
-            ? value.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)
-            : null;
 
     private static string? Term(XElement? record, string key) => record?.Element("index")?.Elements("term")
         .FirstOrDefault(t => string.Equals((string?)t.Attribute("key"), key, StringComparison.Ordinal))?.Attribute("value")?.Value;

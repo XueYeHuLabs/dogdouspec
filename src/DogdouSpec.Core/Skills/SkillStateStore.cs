@@ -29,6 +29,9 @@ public static class SkillStateStore
 
     public static XDocument Read(string directory)
     {
+        // On Windows a reader can prevent replacement of the state file. Share the
+        // writer lease while parsing so callers see one complete published version.
+        using var lease = AcquireWriter(directory);
         var path = Path.Combine(directory, FileName);
         CheckPath(directory, path);
         if (!File.Exists(path))
@@ -83,6 +86,11 @@ public static class SkillStateStore
     public static XElement AddRecord(XDocument document, string summary)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(summary);
+        try { XmlConvert.VerifyXmlChars(summary); }
+        catch (XmlException)
+        {
+            throw new ArgumentException("Skill summary contains unsupported XML characters.", nameof(summary));
+        }
         var history = document.Root!.Element("history");
         if (history == null)
         {
@@ -127,6 +135,15 @@ public static class SkillStateStore
 
     public static void CheckPath(string directory, string path)
     {
+        // The containment helper checks descendants, so guard the root itself here.
+        var root = Path.GetFullPath(directory);
+        try
+        {
+            if (File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException($"Skill directory '{root}' is a reparse point and cannot be accessed safely.");
+        }
+        catch (FileNotFoundException) { /* A new Skill directory is allowed. */ }
+        catch (DirectoryNotFoundException) { /* A new Skill directory is allowed. */ }
         var (safe, error) = PathSecurity.CheckContainmentAndReparsePoints(Path.GetFullPath(directory), Path.GetFullPath(path));
         if (!safe || error != null) throw new IOException(error?.Message ?? $"Cannot access Skill path '{path}'.");
     }
@@ -142,6 +159,7 @@ public static class SkillStateStore
 
         public WriterLease(string directory)
         {
+            CheckPath(directory, directory);
             var key = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
             if (OperatingSystem.IsWindows()) key = key.ToUpperInvariant();
             _mutex = new Mutex(false, "DogdouSpec.Skill." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))));
