@@ -42,17 +42,17 @@ public sealed class DiagnosticsEnvelope
         {
             writer.WriteStartDocument();
             writer.WriteStartElement("diagnostics");
-            writer.WriteAttributeString("command", Command);
+            writer.WriteAttributeString("command", EscapeInvalidXmlCharacters(Command));
 
             foreach (var diag in Diagnostics)
             {
                 writer.WriteStartElement("diagnostic");
-                writer.WriteAttributeString("code", diag.Code);
-                writer.WriteAttributeString("severity", diag.Severity);
+                writer.WriteAttributeString("code", EscapeInvalidXmlCharacters(diag.Code));
+                writer.WriteAttributeString("severity", EscapeInvalidXmlCharacters(diag.Severity));
 
                 if (!string.IsNullOrEmpty(diag.Document))
                 {
-                    writer.WriteAttributeString("document", diag.Document);
+                    writer.WriteAttributeString("document", EscapeInvalidXmlCharacters(diag.Document));
                 }
 
                 if (diag.Line.HasValue)
@@ -75,7 +75,7 @@ public sealed class DiagnosticsEnvelope
                     writer.WriteAttributeString("actual_revision", diag.ActualRevision.Value.ToString(CultureInfo.InvariantCulture));
                 }
 
-                writer.WriteString(diag.Message);
+                writer.WriteString(EscapeInvalidXmlCharacters(diag.Message));
                 writer.WriteEndElement();
             }
 
@@ -108,10 +108,32 @@ public sealed class DiagnosticsEnvelope
                 }
             }
 
-            sb.AppendLine(CultureInfo.InvariantCulture, $"[{prefix}] {diag.Code}{location}: {diag.Message}");
+            sb.AppendLine(EscapeInvalidXmlCharacters($"[{prefix}] {diag.Code}{location}: {diag.Message}"));
         }
 
         return sb.ToString();
+    }
+
+    // Error messages can quote the very input that XML parsing rejected.
+    private static string EscapeInvalidXmlCharacters(string value)
+    {
+        StringBuilder? escaped = null;
+        int start = 0;
+        for (int i = 0; i < value.Length; i++)
+        {
+            if (XmlConvert.IsXmlChar(value[i])) continue;
+            if (char.IsSurrogatePair(value, i))
+            {
+                i++;
+                continue;
+            }
+
+            escaped ??= new StringBuilder(value.Length);
+            escaped.Append(value, start, i - start);
+            escaped.Append(CultureInfo.InvariantCulture, $"\\u{(int)value[i]:X4}");
+            start = i + 1;
+        }
+        return escaped?.Append(value, start, value.Length - start).ToString() ?? value;
     }
 
     public string Format(OutputFormat format) =>

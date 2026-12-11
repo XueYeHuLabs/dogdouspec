@@ -59,6 +59,7 @@ public static class ValidateCommand
             Description = "Output format (xml or human)"
         };
         formatOption.AcceptOnlyFromAmong("xml", "human");
+        var staleDaysOption = new Option<int?>("--stale-days") { Description = "Advisory inactivity threshold in positive days; managed-document validation only" };
 
         validateCmd.Add(iterationOption);
         validateCmd.Add(documentOption);
@@ -69,6 +70,7 @@ public static class ValidateCommand
         validateCmd.Add(expectedTasksRevisionOption);
         validateCmd.Add(workspaceRootOption);
         validateCmd.Add(formatOption);
+        validateCmd.Add(staleDaysOption);
 
         validateCmd.SetAction(parseResult =>
         {
@@ -82,6 +84,13 @@ public static class ValidateCommand
             var workspaceRoot = parseResult.GetValue(workspaceRootOption);
             var formatArg = parseResult.GetValue(formatOption);
             var format = WorkspaceCommand.ResolveFormat(formatArg);
+            var staleDays = parseResult.GetValue(staleDaysOption);
+            if (staleDays is <= 0 || (staleDays.HasValue && (hasStdin || !string.IsNullOrWhiteSpace(requestPath))))
+            {
+                Console.Error.Write(new DiagnosticsEnvelope("validate", Diagnostic.Error(DiagnosticCodes.InvalidArgument,
+                    "--stale-days must be positive and is only available for managed-document validation.")).Format(format));
+                return 2;
+            }
 
             var (successWs, discoveredRoot, discoverError) = WorkspaceDiscovery.FindWorkspaceRoot(
                 workspaceRoot,
@@ -191,7 +200,7 @@ public static class ValidateCommand
                 discoveredRoot,
                 resolvedPath != null ? null : resolvedIter,
                 resolvedPath,
-                version: "1.0");
+                version: "1.0", staleDays: staleDays);
 
             if (result.IsValid)
             {

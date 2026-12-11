@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <StartupObject>DogdouSpec.Cli.CliEntryPoint</StartupObject>
     <RootNamespace>DogdouSpec.Cli</RootNamespace>
     <AssemblyName>dogdouspec</AssemblyName>
     <PublishAot>true</PublishAot>
@@ -19,6 +20,7 @@
 
   <ItemGroup>
     <PackageReference Include="System.CommandLine" Version="2.0.11" />
+    <InternalsVisibleTo Include="DogdouSpec.Cli.Tests" />
   </ItemGroup>
 
 </Project>

@@ -1,5 +1,6 @@
 using DogdouSpec.Core.Diagnostics;
 using DogdouSpec.Core.Progression;
+using DogdouSpec.Core.Time;
 
 namespace DogdouSpec.Core.Tasks;
 
@@ -14,7 +15,9 @@ public static class TaskNext
         string workspaceRoot,
         string? requestedIterationId = null,
         string? agentFilter = null,
-        string? requestedTaskId = null)
+        string? requestedTaskId = null,
+        int? staleDays = null,
+        IClock? clock = null)
     {
         var (assessSuccess, assessResult, diagnostics) = ProgressionEngine.Assess(
             workspaceRoot,
@@ -35,7 +38,7 @@ public static class TaskNext
             assessResult.RecommendedAction.ActionCategory,
             assessResult.RecommendedAction.ReasonCode,
             assessResult.ActionableCandidates,
-            assessResult);
+            assessResult, staleDays, clock, requestedTaskId, agentFilter);
 
         return (true, result, Array.Empty<Diagnostic>());
     }

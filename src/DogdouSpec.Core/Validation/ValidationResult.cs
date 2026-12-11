@@ -79,6 +79,14 @@ public sealed class ValidationResult
             writer.WriteAttributeString("schema", "passed");
             writer.WriteAttributeString("semantic", "passed");
             writer.WriteAttributeString("checked_documents", CheckedDocumentsCount.ToString(CultureInfo.InvariantCulture));
+            foreach (var diagnostic in Diagnostics.Where(d => d.Severity == "warning"))
+            {
+                writer.WriteStartElement("warning");
+                writer.WriteAttributeString("code", diagnostic.Code);
+                if (diagnostic.Document != null) writer.WriteAttributeString("document", diagnostic.Document);
+                writer.WriteString(diagnostic.Message);
+                writer.WriteEndElement();
+            }
             writer.WriteEndElement();
             writer.WriteEndDocument();
         }
@@ -98,6 +106,8 @@ public sealed class ValidationResult
 
         sb.AppendLine(CultureInfo.InvariantCulture, $"Validation passed: {CheckedDocumentsCount} document(s) checked in {scopeDesc}.");
         sb.AppendLine(CultureInfo.InvariantCulture, $"Notice: {SemanticValidationNotice}");
+        foreach (var diagnostic in Diagnostics.Where(d => d.Severity == "warning"))
+            sb.AppendLine(CultureInfo.InvariantCulture, $"[WARNING] {diagnostic.Code}: {diagnostic.Message}");
         return sb.ToString();
     }
 

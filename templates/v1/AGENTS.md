@@ -41,6 +41,7 @@ This repository uses **DogdouSpec** to manage iterations, specifications, and ta
    - Verify `dogdouspec --version`.
    - If missing, fail closed and instruct the user: `winget install Vixasol.DogdouSpec`.
    - Execute commands directly via `dogdouspec <command>` (or `dotnet run --project src/DogdouSpec.Cli/DogdouSpec.Cli.csproj -- <command>` during source development).
+   - After replacing the CLI, inspect `skill status` and `schema status`, then read `dogdouspec skill guide --file references/upgrade.md`. Use `skill diff` and optional `skill records` for upgrade context. Edit Skill Markdown directly and consider `skill record --summary` to explain customization. These tools inform users/agents; synchronization and reconciliation remain their decisions.
 2. **Never Directly Edit `.dogdouspec/*.xml`**:
    - Do not use file editors, `Set-Content`, or scripts to modify files inside `.dogdouspec/`.
    - All managed mutations must be executed through the public CLI (`task update`, `task quick`, `task add`, `append`, `transaction apply`, `iteration confirm`).
@@ -59,7 +60,7 @@ This repository uses **DogdouSpec** to manage iterations, specifications, and ta
      ```powershell
      dogdouspec task context --task "<TASK_ID>" --iteration "<ITERATION_ID>" --no-history --format xml
      ```
-     Read both `scope="iteration"` constraints from `spec.xml` and `scope="task"` constraints. Both scopes apply. Raw Task queries and `task show` do not include iteration constraints and cannot replace this step. Increase `--max-bytes` if essential context exceeds the limit; resolve conflicting constraints before execution. Query full Task details or history only as needed, and re-read context after a constraint change.
+     Read both `scope="iteration"` constraints from `spec.xml` and `scope="task"` constraints. Both scopes apply. Raw Task queries and `task show` do not include iteration constraints and cannot replace this step. If context is incomplete or exceeds the limit, follow the full-context retry command before execution; resolve conflicting constraints before execution. Query full Task details or history only as needed, and re-read context after a constraint change.
 4. **Follow the Checked-In Skill**:
    - Read [`.agents/skills/dogdouspec/SKILL.md`](.agents/skills/dogdouspec/SKILL.md) and its references for complete guidelines on XPath projections, mutation semantics, and authority rules.
 5. **Code Changes & Verification**:
@@ -80,6 +81,7 @@ This repository uses **DogdouSpec** to manage iterations, specifications, and ta
    - Only execute `iteration confirm` when explicitly instructed by the human owner in the current interaction.
 8. **Preserve User Work**:
    - Do not commit or push to git unless explicitly requested by the user.
+   - Minimize recorded data. Sanitize source provenance, fixtures, comments and documentation; avoid private repository URLs, account names, personal paths, raw reports and secrets unless necessary and authorized.
 9. **Checkpoint Governed State**:
    - In Git-backed Mode B work, inspect `git status --short -- .dogdouspec` at material lifecycle, review, handoff, external-blocker, and release boundaries.
    - Version managed `.dogdouspec/` documents and ignore only `.dogdouspec/_tmp/`. If Git-write authority is absent, report the workspace as locally durable but not transport-ready and list the exact uncheckpointed files.

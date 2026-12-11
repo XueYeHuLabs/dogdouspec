@@ -10,6 +10,7 @@ using DogdouSpec.Core.Formatting;
 using DogdouSpec.Core.Resources;
 using DogdouSpec.Core.Security;
 using DogdouSpec.Core.Serialization;
+using DogdouSpec.Core.Tasks;
 using DogdouSpec.Core.Time;
 using DogdouSpec.Core.Transactions;
 using DogdouSpec.Core.Validation;
@@ -193,14 +194,44 @@ public static class ChangeApplier
             return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.ChangeApplicationInvalid, "change-apply must resolve a finding, dispose a task, or add a successor task; no-op applications are rejected.", normTasksDocPath) });
         }
 
+        // A request has one durable replay receipt. Additional owners have
+        // deterministic, owner-local operation IDs, not a shared receipt ID.
+        var owners = resolveFindings.Select(r => (string?)r.Attribute("task"))
+            .Concat(taskDispositions.Select(t => (string?)t.Attribute("target")))
+            .Concat(addTasks.Select(t => (string?)t.Attribute("id")))
+            .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+        var ownerOperations = owners.Select((owner, index) => (owner, operation: index == 0
+            ? applyId : $"{applyId}-owner-{index + 1}")).ToDictionary(x => x.owner, x => x.operation, StringComparer.Ordinal);
+        string OwnerOperation(string? owner) => owner != null && ownerOperations.TryGetValue(owner, out var operation)
+            ? operation : applyId;
+        XElement DispositionRecord(XElement disposition, int index) => new("record",
+            new XAttribute("id", $"{applyId}-disposition-{index + 1}"),
+            new XAttribute("kind", "decision"),
+            new XAttribute("status", "informational"),
+            new XAttribute("created_at", occurredAt),
+            new XAttribute("actor", actor),
+            new XAttribute("operation_id", OwnerOperation((string?)disposition.Attribute("target"))),
+            new XElement("summary", $"Task disposition '{(string?)disposition.Attribute("transition")}' applied during change '{applyId}'."),
+            new XElement("impact", (string?)disposition.Attribute("rationale") ?? "No explicit disposition rationale was supplied."));
+        XElement RecoveryRecord(XElement finding, int index) => new("record",
+            new XAttribute("id", $"{applyId}-resolution-{index + 1}"),
+            new XAttribute("kind", "resolution"),
+            new XAttribute("status", "informational"),
+            new XAttribute("created_at", occurredAt),
+            new XAttribute("actor", actor),
+            new XAttribute("operation_id", OwnerOperation((string?)finding.Attribute("task"))),
+            new XElement("summary", reqRoot.Element("summary")!.Value),
+            new XElement("covers", new XElement("ref", new XAttribute("scope", "document"),
+                new XAttribute("target", (string)finding.Attribute("target")!), new XAttribute("relation", "resolves"))));
+
         // Stamp all request-carried records before idempotency comparison.
         foreach (var disposition in taskDispositions)
         {
-            foreach (var record in disposition.Elements("record")) record.SetAttributeValue("operation_id", applyId);
+            foreach (var record in disposition.Elements("record")) record.SetAttributeValue("operation_id", OwnerOperation((string?)disposition.Attribute("target")));
         }
         foreach (var task in addTasks)
         {
-            foreach (var record in task.Element("records")?.Elements("record") ?? Enumerable.Empty<XElement>()) record.SetAttributeValue("operation_id", applyId);
+            foreach (var record in task.Element("records")?.Elements("record") ?? Enumerable.Empty<XElement>()) record.SetAttributeValue("operation_id", OwnerOperation((string?)task.Attribute("id")));
         }
 
         // 2. Load Documents
@@ -280,17 +311,30 @@ public static class ChangeApplier
                 .FirstOrDefault(t => string.Equals(t.Attribute("key")?.Value, "request-sha256", StringComparison.Ordinal))?.Attribute("value")?.Value;
             var replayValid = string.Equals(existingReceipt.Element("summary")?.Value, expectedReceiptSummary, StringComparison.Ordinal) &&
                 string.Equals(storedFingerprint, requestFingerprint, StringComparison.Ordinal);
-            foreach (var rf in resolveFindings)
+            for (int i = 0; i < resolveFindings.Count; i++)
             {
-                var record = tasksRoot.Elements("task").FirstOrDefault(t => string.Equals(t.Attribute("id")?.Value, rf.Attribute("task")?.Value, StringComparison.Ordinal))
-                    ?.Element("records")?.Elements("record").FirstOrDefault(r => string.Equals(r.Attribute("id")?.Value, rf.Attribute("target")?.Value, StringComparison.Ordinal));
+                var rf = resolveFindings[i];
+                var owner = tasksRoot.Elements("task").FirstOrDefault(t => string.Equals(t.Attribute("id")?.Value, rf.Attribute("task")?.Value, StringComparison.Ordinal));
+                var record = owner?.Element("records")?.Elements("record").FirstOrDefault(r => string.Equals(r.Attribute("id")?.Value, rf.Attribute("target")?.Value, StringComparison.Ordinal));
                 replayValid &= record != null && string.Equals(record.Attribute("status")?.Value, "resolved", StringComparison.Ordinal);
+                if ((string?)owner?.Attribute("status") is "superseded" or "transferred" or "cancelled" &&
+                    !taskDispositions.Any(d => (string?)d.Attribute("target") == (string?)rf.Attribute("task")))
+                {
+                    var expected = RecoveryRecord(rf, i);
+                    var stored = owner?.Element("records")?.Elements("record").FirstOrDefault(r => (string?)r.Attribute("id") == (string?)expected.Attribute("id"));
+                    replayValid &= stored != null && GenericAppender.AreElementsCanonicallyEqual(stored, expected);
+                }
             }
-            foreach (var td in taskDispositions)
+            for (int i = 0; i < taskDispositions.Count; i++)
             {
+                var td = taskDispositions[i];
                 var wanted = td.Attribute("transition")?.Value switch { "supersede" => "superseded", "transfer" => "transferred", "cancel" => "cancelled", _ => string.Empty };
                 var task = tasksRoot.Elements("task").FirstOrDefault(t => string.Equals(t.Attribute("id")?.Value, td.Attribute("target")?.Value, StringComparison.Ordinal));
                 replayValid &= task != null && string.Equals(task.Attribute("status")?.Value, wanted, StringComparison.Ordinal);
+                var expectedDisposition = DispositionRecord(td, i);
+                var actualDisposition = task?.Element("records")?.Elements("record")
+                    .FirstOrDefault(r => (string?)r.Attribute("id") == (string?)expectedDisposition.Attribute("id"));
+                replayValid &= actualDisposition != null && GenericAppender.AreElementsCanonicallyEqual(actualDisposition, expectedDisposition);
                 foreach (var requestedRecord in td.Elements("record"))
                 {
                     var storedRecord = task?.Element("records")?.Elements("record")
@@ -314,7 +358,8 @@ public static class ChangeApplier
             return (true, new MutationEnvelope("change apply", new[] { new MutatedDocument(normTasksDocPath, actualTasksRevision) }, alreadyApplied: true, dryRun: dryRun), Array.Empty<Diagnostic>());
         }
 
-        if (tasksRoot.Descendants().Any(e => string.Equals(e.Attribute("operation_id")?.Value, applyId, StringComparison.Ordinal)))
+        var operationIds = ownerOperations.Values.ToHashSet(StringComparer.Ordinal);
+        if (tasksRoot.Descendants().Any(e => operationIds.Contains((string?)e.Attribute("operation_id") ?? string.Empty)))
         {
             return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.IdempotencyConflict, $"Operation ID '{applyId}' already exists without its durable change-apply receipt.", normTasksDocPath) });
         }
@@ -330,8 +375,9 @@ public static class ChangeApplier
         }
 
         // 3. Process Resolve Findings
-        foreach (var rf in resolveFindings)
+        for (var findingIndex = 0; findingIndex < resolveFindings.Count; findingIndex++)
         {
+            var rf = resolveFindings[findingIndex];
             var targetTaskId = rf.Attribute("task")?.Value;
             var targetRecordId = rf.Attribute("target")?.Value;
 
@@ -341,7 +387,7 @@ public static class ChangeApplier
                 return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.CardinalityConflict, $"Task '{targetTaskId}' in resolve_findings was not found in '{normTasksDocPath}'.", normTasksDocPath) });
             }
             var taskStatus = targetTask.Attribute("status")?.Value ?? "pending";
-            if (taskStatus is "done" or "transferred" or "superseded" or "cancelled")
+            if (taskStatus == "done")
             {
                 return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.TaskImmutable, $"change-apply cannot resolve a finding on terminal task '{targetTaskId}'.", normTasksDocPath) });
             }
@@ -362,7 +408,16 @@ public static class ChangeApplier
             }
 
             targetRecord.SetAttributeValue("status", "resolved");
-            targetTask.SetAttributeValue("updated_at", occurredAt);
+            if (taskStatus is "transferred" or "superseded" or "cancelled")
+            {
+                // Recover a stranded finding explicitly during replanning.
+                // Preserve terminal task metadata and retain a cited audit trail.
+                targetTask.Element("records")!.Add(RecoveryRecord(rf, findingIndex));
+            }
+            else
+            {
+                targetTask.SetAttributeValue("updated_at", occurredAt);
+            }
         }
 
         // 4. Process Task Dispositions
@@ -422,22 +477,18 @@ public static class ChangeApplier
 
                 foreach (var rec in dispRecords)
                 {
-                    rec.SetAttributeValue("operation_id", applyId);
+                    rec.SetAttributeValue("operation_id", OwnerOperation(targetTaskId));
                     recordsContainer.Add(new XElement(rec));
                 }
             }
 
             var generatedRecords = targetTask.Element("records") ?? new XElement("records");
             if (generatedRecords.Parent == null) targetTask.Add(generatedRecords);
-            generatedRecords.Add(new XElement("record",
-                new XAttribute("id", $"{applyId}-disposition-{dispositionIndex + 1}"),
-                new XAttribute("kind", "decision"),
-                new XAttribute("status", "informational"),
-                new XAttribute("created_at", occurredAt),
-                new XAttribute("actor", actor),
-                new XAttribute("operation_id", applyId),
-                new XElement("summary", $"Task disposition '{transition}' applied during change '{applyId}'."),
-                new XElement("impact", td.Attribute("rationale")?.Value ?? "No explicit disposition rationale was supplied.")));
+            generatedRecords.Add(DispositionRecord(td, dispositionIndex));
+            if (TaskFindingPolicy.ValidateDisposition(targetTask, normTasksDocPath) is { } dispositionError)
+            {
+                return (false, null, new[] { dispositionError });
+            }
         }
 
         // 5. Process Add Tasks

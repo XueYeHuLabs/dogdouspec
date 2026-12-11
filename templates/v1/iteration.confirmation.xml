@@ -6,6 +6,12 @@
        - questions:    answered | deferred | withdrawn
        - design:       accepted | rejected | superseded
        - acceptance:   accepted | rejected | waived
+     Child order: summary, new_design_decision, requirements, questions,
+     design, acceptance, rationale. Only summary is mandatory. Uncomment
+     only the sections relevant to the action; rationale is required for waivers.
+     Optional recorded_by attribute can declare the recorder separately from actor.
+     A new design decision must be proposed here and accepted by its matching
+     design/decision entry below in the same request.
 -->
 <iteration-confirmation
   id="20000101T000000Z-confirmation-replace"
@@ -16,7 +22,24 @@
   actor="owner"
   decided_at="2000-01-01T00:00:00Z">
   <summary>Replace with the product decision and review context.</summary>
+  <!--
+  <new_design_decision id="20000101-design-new" status="proposed">
+    <index><summary>New design decision.</summary></index>
+    <rationale>Explain the design decision.</rationale>
+  </new_design_decision>
+  <requirements>
+    <requirement target="20000101-req-replace" decision="approved"/>
+  </requirements>
+  <questions>
+    <question target="20000101-question-replace" decision="answered"/>
+  </questions>
+  <design>
+    <decision target="20000101-design-new" decision="accepted"/>
+    <decision target="20000101-design-replace" decision="accepted"/>
+  </design>
+  -->
   <acceptance>
     <criterion target="20000101-accept-replace" decision="accepted"/>
   </acceptance>
+  <!-- <rationale>Explain the waiver or other owner decision.</rationale> -->
 </iteration-confirmation>

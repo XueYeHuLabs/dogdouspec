@@ -308,13 +308,22 @@ public static class IterationReadiness
             }
         }
 
-        bool technicallyReady = lifecycleOk && elementsOk && criteriaDefined;
+        var unresolved = requiredAction == "continue"
+            ? tasksDoc.Root!.Elements("task").SelectMany(TaskFindingPolicy.ActiveFindings).ToArray()
+            : Array.Empty<XElement>();
+        var findingsOk = unresolved.Length == 0;
+        var findingMessage = findingsOk ? "No active findings blocking activation"
+            : $"{unresolved.Length} unresolved active finding(s) block continuation (first: '{(string?)unresolved[0].Attribute("id")}').";
+        if (requiredAction == "continue")
+            technicalChecks.Add(new ReadinessTechnicalCheck("unresolved_findings", findingsOk ? "passed" : "failed", findingMessage));
+
+        bool technicallyReady = lifecycleOk && elementsOk && criteriaDefined && findingsOk;
 
         var dimensions = new List<ReadinessDimension>
         {
             new("execution_terminality", "passed", "Activation phase (tasks pending or draft)"),
             new("verification_completeness", (elementsOk && criteriaDefined) ? "passed" : "failed", (elementsOk && criteriaDefined) ? "Specification baseline structural checks passed and criteria defined" : (!elementsOk ? "Structural elements missing" : "Acceptance criteria undefined or placeholder")),
-            new("unresolved_findings", "passed", "No active findings blocking activation"),
+            new("unresolved_findings", findingsOk ? "passed" : "failed", findingMessage),
             new("product_confirmation", productDecisions.Total > 0 ? "pending" : "passed", $"Owner confirmation required ({productDecisions.Total} pending items)"),
             EvaluateVcsCheckpointDimension(workspaceRoot)
         };
@@ -392,7 +401,13 @@ public static class IterationReadiness
                 allChecksPassed = false;
             }
 
-            // 3.2 Done tasks have completed_at, completion records, covered criteria, and no active findings
+            var activeFindings = tasks.SelectMany(TaskFindingPolicy.ActiveFindings).ToArray();
+            technicalChecks.Add(new ReadinessTechnicalCheck("active_findings", activeFindings.Length == 0 ? "passed" : "failed",
+                activeFindings.Length == 0 ? "No active findings remain on any task" : $"{activeFindings.Length} active finding(s) remain on tasks"));
+            if (activeFindings.Length > 0)
+                allChecksPassed = false;
+
+            // 3.2 Done tasks have completed_at, completion records, and covered criteria
             var doneTasks = tasks.Where(t => string.Equals(t.Attribute("status")?.Value, "done", StringComparison.Ordinal)).ToList();
             bool doneTasksOk = true;
             var doneFailures = new List<string>();
@@ -413,15 +428,6 @@ public static class IterationReadiness
                 {
                     doneTasksOk = false;
                     doneFailures.Add($"Task '{taskId}' lacks a completion record");
-                }
-
-                var hasActiveFinding = records.Any(r =>
-                    string.Equals(r.Attribute("kind")?.Value, "finding", StringComparison.Ordinal) &&
-                    string.Equals(r.Attribute("status")?.Value, "active", StringComparison.Ordinal));
-                if (hasActiveFinding)
-                {
-                    doneTasksOk = false;
-                    doneFailures.Add($"Task '{taskId}' has an active finding record blocking completion");
                 }
 
                 var criteria = task.Element("acceptance")?.Elements("criterion") ?? Enumerable.Empty<XElement>();
@@ -456,7 +462,7 @@ public static class IterationReadiness
 
             if (doneTasksOk)
             {
-                technicalChecks.Add(new ReadinessTechnicalCheck("task_criteria_and_records_terminal", "passed", "All done tasks have valid completed_at, completion records, covered criteria, and no active findings"));
+                technicalChecks.Add(new ReadinessTechnicalCheck("task_criteria_and_records_terminal", "passed", "All done tasks have valid completed_at, completion records, and covered criteria"));
             }
             else
             {
@@ -549,7 +555,7 @@ public static class IterationReadiness
 
         var termCheck = technicalChecks.FirstOrDefault(c => c.Name == "tasks_terminal");
         var critCheck = technicalChecks.FirstOrDefault(c => c.Name == "task_criteria_and_records_terminal");
-        var activeFindingCheck = technicalChecks.FirstOrDefault(c => c.Name == "task_criteria_and_records_terminal" && c.Result == "failed" && (c.Message?.Contains("finding") ?? false));
+        var activeFindingCheck = technicalChecks.FirstOrDefault(c => c.Name == "active_findings" && c.Result == "failed");
 
         var verificationPassed = (critCheck?.Result != "failed") && criteriaDefined && (critEl.Count > 0);
         var verificationMsg = !criteriaDefined

@@ -16,12 +16,23 @@ DogdouSpec maintains a strict, unbypassable boundary between technical task auto
 
 ## Protected State Guards
 
+An actual review can be saved with `task review record --task <ID> --summary
+"..."`, optionally declaring actor/result. This is an informational discussion
+and supports terminal follow-ups. Use `task review status` and `records` to
+distinguish notes from explicit formal submissions. A note's result does not
+change task status, criteria, findings or formal approval. Callers choose their
+next action; actor strings are reported provenance.
+
 The core engine enforces protected state rules during all low-level mutations (`append`, `transaction apply`):
 - Attempting to set or change `iteration/@status` or `iteration/@completed_at` returns `OWNER_DECISION_REQUIRED` (exit code `5`).
 - Attempting to add non-proposed requirements, non-proposed design decisions, non-open research questions, or non-pending product criteria returns `OWNER_DECISION_REQUIRED`.
 - Attempting to modify decided requirements, design decisions, research questions, or acceptance criteria returns `OWNER_DECISION_REQUIRED`.
 - Generic mutations cannot append confirmation records.
 - Tasks in terminal status (`done`, `transferred`, `superseded`, `cancelled`) are immutable; metadata edits or non-informational appends return `TASK_IMMUTABLE` (exit code `4`).
+- Terminal dispositions reject active findings. During replanning, explicit
+  `change apply` resolution of a stranded active finding on a superseded,
+  transferred or cancelled task preserves terminal metadata and adds cited
+  resolution history. This is not permission to reopen or rewrite the task.
 - Execution transitions (`start`, `resume`, `verify`, `complete`) require every requirement origin to exist and be `approved`. An operational Task instead has exactly one current-iteration `supports` origin; it may execute only while active, never satisfies Requirement coverage, and remains a normal non-terminal readiness blocker.
 
 ## Surprise, Change, & Replanning Protocol
@@ -54,6 +65,7 @@ When encountering unexpected technical findings, requirements evolution, or scop
 When the product owner instructs `dogdouspec iteration confirm` with `action="continue"`, the engine verifies:
 1. **No Proposed Requirements**: Every requirement in `spec.xml` has been decided (`approved`, `superseded`, or `withdrawn`). Returns `OWNER_DECISION_REQUIRED` if proposed requirements remain.
 2. **No Active Findings**: No task in `tasks.xml` contains an unresolved active finding record (`kind="finding"` with `status="active"`). Returns `ITERATION_COMPLETION_PREDICATE_FAILED` if unresolved findings exist.
+   Readiness reports this same condition before continuation, including on terminal tasks.
 3. **Requirement Successor Alignment**: Every superseded requirement must have a finally approved successor with `sources/ref relation="supersedes"`; every such provenance target must itself be finally superseded; every non-terminal task origin must be finally approved; and an approved proposed successor must have non-terminal task coverage. Returns `REQUIREMENT_SUCCESSOR_MISSING` on any mismatch.
 
 ## Iteration Readiness (`iteration readiness`)

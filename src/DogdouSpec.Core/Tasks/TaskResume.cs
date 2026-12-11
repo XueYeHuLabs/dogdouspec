@@ -138,33 +138,22 @@ public static class TaskResume
             return (false, null, new[] { revErr ?? Diagnostic.Error(DiagnosticCodes.RevisionConflict, "Failed to resolve expected revision.") });
         }
 
-        DateTimeOffset resumeTime;
+        TaskEventTime resumeTime;
         if (!string.IsNullOrWhiteSpace(occurredAt))
         {
-            if (!DateTimeOffset.TryParse(occurredAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out resumeTime))
+            if (!TaskEventTime.TryParse(occurredAt, out resumeTime, assumeUniversal: false))
             {
                 return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"Invalid occurred-at timestamp '{occurredAt}'. Expected ISO 8601 UTC format (e.g. 2026-09-25T12:00:00Z).") });
             }
         }
         else
         {
-            resumeTime = clock.UtcNow;
-            var taskCreatedAtStr = (string?)taskElem.Attribute("created_at");
-            if (!string.IsNullOrWhiteSpace(taskCreatedAtStr) && DateTimeOffset.TryParse(taskCreatedAtStr, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var parsedCreated) && resumeTime < parsedCreated)
-            {
-                resumeTime = parsedCreated;
-            }
-
-            var taskUpdatedAtStr = (string?)taskElem.Attribute("updated_at");
-            if (!string.IsNullOrWhiteSpace(taskUpdatedAtStr) && DateTimeOffset.TryParse(taskUpdatedAtStr, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var parsedUpdated) && resumeTime < parsedUpdated)
-            {
-                resumeTime = parsedUpdated;
-            }
+            resumeTime = TaskTimestampPolicy.AutomaticMutationTime(taskElem, clock.UtcNow);
         }
 
-        var isoTime = resumeTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
-        var opId = $"{resumeTime:yyyyMMddTHHmmssZ}-taskresume-{Guid.NewGuid():N}";
-        var recId = $"{resumeTime:yyyyMMddTHHmmssZ}-record-resolution-{Guid.NewGuid():N}";
+        var isoTime = resumeTime.Utc;
+        var opId = $"{resumeTime.IdPrefix}-taskresume-{Guid.NewGuid():N}";
+        var recId = $"{resumeTime.IdPrefix}-record-resolution-{Guid.NewGuid():N}";
 
         string resolveRecordsXml;
         string coversXml;

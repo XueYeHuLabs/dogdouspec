@@ -191,6 +191,7 @@ dogdouspec task update `
 - **Resume**: transition `resume` (`blocked` -> `in-progress`), resolves blocking records.
 - **Verify**: transition `verify` (`in-progress` -> `verification`), updates criteria results to `passed`.
 - **Review, when required**: submit `task review` in `verification`. Approval actor must differ from Task `@agent`. `changes-requested` appends an active finding and moves the Task back to `in-progress`; resolve it, verify again, and obtain fresh approval.
+- **Record any actual review**: `task review record --task <ID> --summary "..."` saves an informational note with optional actor/result, including after task closure. Use `task review status` for configuration and recorded/submitted facts, or `task review records --last 5` for recent history. Notes preserve reported outcomes; callers choose subsequent actions. Explicit formal submissions retain their existing semantics.
 - **Complete**: transition `complete` (`verification` -> `done`), sets `completed_at`, appends completion record.
 - **Transfer / Supersede / Cancel**: transition `transfer`, `supersede`, or `cancel`.
 - **State-preserving record append / context update**: omit `transition`.
@@ -300,6 +301,13 @@ revision and stable operation ID. Defects record `kind=defect`, severity,
 source iteration or Task, impact, and a target iteration or review condition.
 An optional resolving Task is recorded as backlog evidence only; it does not
 rewrite Task origin authority.
+
+Use `backlog record --id <ID> --summary "..."` for partial progress or follow-up
+notes, including after closure, and `backlog records --id <ID> --last 5` to read
+recent history. Lifecycle commands accept optional summaries and `--check-*`
+evidence. These append to existing records without changing schemas; notes,
+checks and task links do not introduce prerequisites or decide closure for the
+caller. Reuse the returned operation identity when retrying a write.
 
 Knowledge is optional and belongs in `knowledge.xml` only for a stable,
 reusable fact that is likely to affect later Tasks or Iterations and has a

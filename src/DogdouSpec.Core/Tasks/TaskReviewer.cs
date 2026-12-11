@@ -81,7 +81,7 @@ public static class TaskReviewer
         var operationId = (string?)root.Attribute("id") ?? string.Empty;
         var actor = (string?)root.Attribute("actor") ?? string.Empty;
         var occurredAtRaw = (string?)root.Attribute("occurred_at");
-        var occurredAt = NormalizeTime(occurredAtRaw);
+        var occurredAt = TaskEventTime.TryParseUtc(occurredAtRaw, out var reviewTime) ? reviewTime.Utc : null;
         var submissionRequest = root.Element("submission")!;
         var submissionId = (string?)submissionRequest.Attribute("id") ?? string.Empty;
         var disposition = (string?)submissionRequest.Attribute("disposition") ?? string.Empty;
@@ -89,7 +89,7 @@ public static class TaskReviewer
         var summary = submissionRequest.Element("summary")?.Value ?? string.Empty;
         var impact = submissionRequest.Element("impact")?.Value;
         var recordId = disposition == "changes-requested" ? findingId! : submissionId + "-record";
-        if (occurredAt == null || !occurredAtRaw!.EndsWith('Z') || string.IsNullOrWhiteSpace(summary))
+        if (occurredAt == null || string.IsNullOrWhiteSpace(summary))
         {
             return Failure(DiagnosticCodes.InvalidArgument, "Review occurred_at and summary must be valid and non-empty.");
         }
@@ -127,13 +127,17 @@ public static class TaskReviewer
         var review = task.Element("review");
         if (review == null || !bool.TryParse((string?)review.Attribute("required"), out var required) || !required)
         {
-            return Failure(DiagnosticCodes.TaskReviewRequired, $"Task '{taskId}' is not configured with review required=true.");
+            return Failure(DiagnosticCodes.TaskReviewRequired, $"Task '{taskId}' is not configured with review required=true. " +
+                $"To save this actual review as an informational note, use: {TaskReviewHistory.Command("record", taskId, iterationId)} --result {disposition} --summary \"...\". " +
+                $"Inspect review facts with: {TaskReviewHistory.Command("status", taskId, iterationId)}.");
         }
         var implementer = (string?)task.Attribute("agent");
         if (string.IsNullOrWhiteSpace(implementer))
         {
             return Failure(DiagnosticCodes.TaskReviewImplementerUnknown,
-                $"Review-required task '{taskId}' has no declared @agent implementer attribution.");
+                $"Review-required task '{taskId}' has no declared @agent implementer attribution. " +
+                $"Inspect: {TaskReviewHistory.Command("status", taskId, iterationId)}. " +
+                $"To save the reported review without a formal submission, use: {TaskReviewHistory.Command("record", taskId, iterationId)} --summary \"...\".");
         }
 
         var fingerprint = Fingerprint(root);
@@ -226,13 +230,10 @@ public static class TaskReviewer
         }
         var timestampError = TaskTimestampPolicy.ValidateRequest(root, clock, tasksRelative, task);
         if (timestampError != null) return (false, null, new[] { timestampError });
-        var reviewTime = DateTimeOffset.Parse(occurredAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
         foreach (var attributeName in new[] { "created_at", "updated_at" })
         {
             var taskTimeRaw = (string?)task.Attribute(attributeName);
-            if (!string.IsNullOrWhiteSpace(taskTimeRaw) &&
-                DateTimeOffset.TryParse(taskTimeRaw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var taskTime) &&
-                reviewTime < taskTime)
+            if (TaskEventTime.TryParse(taskTimeRaw, out var taskTime) && reviewTime.CompareTo(taskTime) < 0)
             {
                 return Failure(DiagnosticCodes.InvalidArgument,
                     $"task-review @occurred_at '{occurredAt}' cannot be earlier than task {attributeName} '{taskTimeRaw}'. Minimal acceptable timestamp is '{taskTimeRaw}'.");
@@ -240,23 +241,31 @@ public static class TaskReviewer
         }
         if (!string.Equals((string?)spec.Root?.Attribute("status"), "active", StringComparison.Ordinal))
         {
-            return Failure(DiagnosticCodes.IterationReplanningExecutionFrozen, "Task review requires an active iteration.");
+            return Failure(DiagnosticCodes.IterationReplanningExecutionFrozen, "Task review requires an active iteration. " +
+                $"To save an informational review note, use: {TaskReviewHistory.Command("record", taskId, iterationId)} --summary \"...\".");
         }
         if (!string.Equals((string?)task.Attribute("status"), "verification", StringComparison.Ordinal))
         {
-            return Failure(DiagnosticCodes.TaskReviewStateInvalid, "New review submissions require task status verification.");
+            return Failure(DiagnosticCodes.TaskReviewStateInvalid, "New review submissions require task status verification. " +
+                $"Current status is '{(string?)task.Attribute("status")}'. " +
+                $"Inspect: {TaskReviewHistory.Command("status", taskId, iterationId)}. " +
+                $"For an informational review note, use: {TaskReviewHistory.Command("record", taskId, iterationId)} --summary \"...\". " +
+                $"For an in-progress task ready for verification, use: dogdouspec task verify --task {taskId} --iteration {iterationId}.");
         }
         if (disposition == "approved" && string.Equals(actor, implementer, StringComparison.Ordinal))
         {
             return Failure(DiagnosticCodes.TaskReviewActorConflict,
-                "Approval actor must differ from the task @agent implementer attribution. This is provenance separation, not authenticated identity proof.");
+                "Approval actor must differ from the task @agent implementer attribution. This is provenance separation, not authenticated identity proof. " +
+                $"The declared implementer is '{implementer}'. To save an informational review instead, use: {TaskReviewHistory.Command("record", taskId, iterationId)} --summary \"...\".");
         }
         if (disposition == "approved" && task.Element("records")?.Elements("record")
                 .Any(r => string.Equals((string?)r.Attribute("kind"), "finding", StringComparison.Ordinal) &&
                           string.Equals((string?)r.Attribute("status"), "active", StringComparison.Ordinal)) == true)
         {
             return Failure(DiagnosticCodes.TaskActiveFindingBlocksCompletion,
-                "Approval cannot be recorded while the task has active findings.");
+                "Approval cannot be recorded while the task has active findings. " +
+                $"Inspect: dogdouspec task blockers --task {taskId} --iteration {iterationId}. " +
+                $"To preserve this review outcome as a note, use: {TaskReviewHistory.Command("record", taskId, iterationId)} --summary \"...\".");
         }
 
         var record = new XElement("record",
@@ -335,12 +344,6 @@ public static class TaskReviewer
 
     private static bool TryRevision(XDocument document, out int revision) =>
         int.TryParse(document.Root?.Attribute("revision")?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out revision) && revision > 0;
-
-    private static string? NormalizeTime(string? raw) =>
-        DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture,
-            DateTimeStyles.AllowWhiteSpaces | DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var value)
-            ? value.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)
-            : null;
 
     private static string? Term(XElement? record, string key) => record?.Element("index")?.Elements("term")
         .FirstOrDefault(t => string.Equals((string?)t.Attribute("key"), key, StringComparison.Ordinal))?.Attribute("value")?.Value;

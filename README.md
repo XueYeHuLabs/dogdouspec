@@ -53,15 +53,17 @@ After installing a newer version:
 ```powershell
 winget upgrade Vixasol.DogdouSpec
 
-# Read the new binary's authoritative workflow before changing the repository:
-dogdouspec skill guide --all
+# Inspect changes and read the focused upgrade workflow:
+dogdouspec skill status --format xml
+dogdouspec skill guide --file references/upgrade.md
 ```
 
 The embedded [upgrade contract](.agents/skills/dogdouspec/references/upgrade.md)
-requires read-only workspace, Skill, schema, and Git assessment before explicit
-mechanical synchronization. The calling agent then reconciles `AGENTS.md`,
+offers read-only workspace, Skill, schema, diff and optional customization-history
+discovery before explicit synchronization. The calling agent reconciles `AGENTS.md`,
 local guidance, wrappers, CI, and other repository-specific content. DogdouSpec
-never makes those judgment-based edits, stages files, commits, or pushes.
+never makes those judgment-based edits, stages files, commits, or pushes. Upgrade
+advice does not block `skill sync --force`; logging customization is optional.
 
 ---
 
@@ -90,6 +92,20 @@ dotnet build DogdouSpec.slnx -c Debug
 dotnet test DogdouSpec.slnx -c Debug --no-build
 ```
 
+This repository also uses the checked-in Skill that it embeds in the CLI. After
+editing Skill sources, build them before self-hosted synchronization; use the
+current source-built CLI for unreleased commands:
+
+```powershell
+dotnet run --project src/DogdouSpec.Cli/DogdouSpec.Cli.csproj -- skill status
+dotnet run --project src/DogdouSpec.Cli/DogdouSpec.Cli.csproj -- skill diff
+dotnet run --project src/DogdouSpec.Cli/DogdouSpec.Cli.csproj -- skill sync --force
+```
+
+The `.skill-state.xml` baseline/history travels with this checkout but is not
+embedded or distributed as another repository's history. An older global binary
+contains its own older Skill; use it only when those are the intended contents.
+
 ---
 
 ## 3. CLI Commands Reference
@@ -114,18 +130,32 @@ All commands run directly through `dogdouspec <command> [options]`:
 ### 2. Skill and Schema Upgrade Primitives
 - **Skill Guide** (authoritative guidance embedded in the current binary)
   ```powershell
-  dogdouspec skill guide [--all] [--format markdown|human|xml]
+  dogdouspec skill guide [--all | --file RELATIVE_PATH] [--format markdown|human|xml]
   ```
 - **Skill Status** (read-only embedded-versus-repository comparison)
   ```powershell
   dogdouspec skill status [--output-dir PATH] [--format xml|human]
   ```
   Exit code `1` means differences were reported for caller review. It is not a command failure.
+  `.skill-state.xml` stores a portable sync baseline and optional history alongside the Skill.
+  Status adds per-file provenance and advisory `automatic_upgrade` (`ready`, `review-needed`,
+  `unknown`, `not-needed`). Content hashes normalize CRLF to LF; existing customization may remain
+  after upgrading. History never decides whether a file is currently customized.
+- **Skill Diff and Optional History**
+  ```powershell
+  dogdouspec skill diff [--file RELATIVE_PATH] [--output-dir PATH] [--format unified|xml]
+  dogdouspec skill record --summary "Why and what changed" [--output-dir PATH] [--format xml|human]
+  dogdouspec skill records [--last 5] [--output-dir PATH] [--format xml|human]
+  ```
+  Users/agents edit Markdown directly. Recording intent is optional and never resets the baseline.
+  Diff and records are read-only and require no Git. Diff exits `1` when differences exist.
 - **Skill Sync** (synchronize skill files with this CLI's embedded version; pass `--force` to overwrite upon upgrade)
   ```powershell
   dogdouspec skill sync [--force] [--output-dir PATH] [--format xml|human]
   ```
   Requires `--force` to overwrite existing files. Never reads or modifies `AGENTS.md`. Agent and owner decide how to update `AGENTS.md` based on `skill guide` output.
+  Sync preserves history, updates the baseline, and allows explicitly requested overwrites even
+  with local changes or unknown provenance. Export has the same metadata behavior.
 - **Skill Export**
   ```powershell
   dogdouspec skill export --output-dir PATH [--format xml|human]
@@ -133,6 +163,7 @@ All commands run directly through `dogdouspec <command> [options]`:
 - **Schema Status and Sync** (inspect or mechanically refresh optional readable XSD copies)
   ```powershell
   dogdouspec schema status [--version 1.0] [--workspace-root PATH] [--format xml|human]
+  dogdouspec schema diff [--name NAME] [--version 1.0] [--workspace-root PATH] [--format unified|xml]
   dogdouspec schema sync --expected-version 1.0 [--workspace-root PATH] [--format xml|human]
   ```
   `schema sync` uses the workspace writer lock and crash recovery. It never migrates or edits managed XML documents.
@@ -191,26 +222,56 @@ All commands run directly through `dogdouspec <command> [options]`:
   - `task start --task <TASK_ID> [--iteration <ID>] [--summary "..."]` (Transition to `in-progress`)
   - `task verify --task <TASK_ID> [--iteration <ID>] [--covers <CRITERION>] [--summary "..."]` (Transition to `verification`)
   - `task finish --task <TASK_ID> [--iteration <ID>] [--covers <CRITERION>] [--summary "..."]` (Sequential transitions to `done`, reporting every revision and any partial progress)
-  - `task block --task <TASK_ID> --summary "..." [--blocker-kind <KIND>] [--blocker-owner <OWNER>] [--blocker-review-at <TIMESTAMP>] [--condition "..."] [--next-action "..."]` (Transition to `blocked` with structured finding)
+  - `task block --task <TASK_ID> --summary "..." [--blocker-kind <KIND>] [--blocker-owner <OWNER>] [--blocker-review-at <TIMESTAMP>] [--condition "..."] [--next-action "..."]` (Transition to `blocked` with structured finding and return its record ID)
   - `task resume --task <TASK_ID> (--finding <FINDING_ID> | --all) --summary "..."` (Resolve blocker findings and resume to `in-progress`)
   - `task quick --title ... --scope ... --done-when ... --why ... [--start]` (Quick-create task)
-  - `task next [--iteration <ID>]` (Discover next actionable task with progression assessment facts)
+  - `task next [--iteration <ID>] [--stale-days N]` (Discover next actionable task with progression facts and optional inactivity advisories)
   - `task blockers [--iteration <ID>] [--task <ID>] [--owner <OWNER>] [--due-only]` (Query active blockers and recheck queue)
   - `task context --task <TASK_ID> [--iteration <ID>] [--max-bytes <N>] [--no-history]` (Read bounded context with effective iteration and Task constraints)
   - `task records --task <TASK_ID> [--last 5] [--kind verification] [--fields id,created_at,summary,checks] [--max-summary N] [--max-bytes N]` (Bounded persisted history with explicit omission/truncation metadata)
-  - `task record --task <TASK_ID> --kind verification --summary "..." --check-command "dotnet test" --check-result passed --check-exit-code 0` (Append structured evidence to existing checks without changing acceptance)
+  - `task record --task <TASK_ID> --kind verification --summary "..." --check-command "dotnet test" --check-result passed --check-exit-code 0 [--recorded-by ALIAS]` (Append structured evidence and return its record ID without changing acceptance)
+  - `task transfer --iteration FROM --task ID --to-iteration TO --expected-revision N --expected-to-revision M --successor-title TITLE --summary REASON [--carry-findings]` (Atomically transfer work to a pending successor with cited finding history)
+  - `task review record --task <TASK_ID> --summary "..." [--actor <ACTOR>] [--result approved|changes-requested]` (Save an actual review as an informational note across task states)
+  - `task review status --task <TASK_ID>` and `task review records --task <TASK_ID> --last 5` (Review facts and bounded history, with XML/human output)
 
-  Before starting or resuming a selected Task, read `task context --no-history`. Its essential constraints retain both `scope="iteration"` and `scope="task"`, including optional `kind`; both scopes apply. Raw Task queries and `task show` do not include iteration constraints. Re-read context after a constraint change, and resolve conflicts before execution.
+  Review notes preserve the caller's explanation and optional declared result;
+  callers choose whether to change, block or finish work. Task context includes
+  compact review facts and a status command. `review status` distinguishes notes
+  from existing formal submissions and provides useful commands. Existing
+  `review approve/request-changes` remain formal submission actions for tasks
+  explicitly configured with review requirements; unsupported submissions explain
+  how to save a note. Notes use existing XML records, including after completion.
+
+  Before starting or resuming a selected Task, read `task context --no-history`. Its essential constraints retain both `scope="iteration"` and `scope="task"`, including optional `kind`; both scopes apply. A compact result marked `context_complete="false"` is not sufficient to proceed; run the supplied full-context command. Raw Task queries and `task show` do not include iteration constraints. Re-read context after a constraint change, and resolve conflicts before execution.
 
 - **Plumbing & Governance Operations**:
   - `task update` (Raw XML state machine update), `task review` (Review gate submission), `task add`, `task revise`, `task split`
   - `requirement propose`, `change propose`, `change apply`
-  - `backlog add`, `backlog list`, `backlog schedule`, `backlog complete`, `backlog cancel`
+  - `backlog add`, `backlog list`, `backlog record`, `backlog records`, `backlog schedule`, `backlog complete`, `backlog cancel`
   - `append`, `transaction apply`
+
+  Replanning supports atomic multi-task proposals and dispositions. Terminal
+  dispositions reject unresolved active findings; explicit recovery of stranded
+  historical findings during replanning retains an audit trail. Use sanitized
+  summaries and necessary declared aliases rather than private issue-source
+  identifiers or raw reports.
 
   `task revise --add-scope` preserves repositories/exclusions and deduplicates includes; `--add-dependency` resolves document or cross-iteration project scope. `transaction apply --dry-run` validates without publishing and labels its preview. `task quick --dry-run --format xml` returns a labeled canonical task-add request for inspection/replay. Finish can leave earlier transitions committed if a later step fails; its partial receipt and nonzero exit identify that state, and review gates still apply.
 
   Backlog add can generate omitted item ID, operation ID and time, with actor from `DOGDOUSPEC_ACTOR` or `agent`. Its receipt returns exact replay parameters in `backlog-identity`; reuse those for retries. An explicit operation ID without `--occurred-at` must have a valid UTC timestamp prefix. Kinds are open tokens. Keep product proposals as research backlog with an owner review condition until a design is chosen.
+
+  Record partial progress without changing status, or explain a lifecycle transition:
+  ```powershell
+  dogdouspec backlog record --id <ITEM_ID> --summary "Research is complete; compatibility verification remains."
+  dogdouspec backlog records --id <ITEM_ID> --last 5 --format xml
+  dogdouspec backlog complete --id <ITEM_ID> --summary "Implemented and verified." --resolving-task <TASK_ID>
+  dogdouspec backlog cancel --id <ITEM_ID> --summary "An existing feature already covers this need."
+  ```
+  `record` also accepts follow-up notes on completed/cancelled items. Summaries,
+  task links and `--check-command/--check-result/--check-exit-code/--check-kind/--check-summary`
+  are optional for transitions; a check without an exit code may omit the command.
+  Reported checks do not decide closure. Existing invocations and replay identities
+  remain valid. `records` reads recent entries in append order without writing.
 
 ### 6. Diagnostics & Reporting
 - **Iteration Summary** (instant progress card and task breakdown with progression assessment)

@@ -11,24 +11,32 @@ Status: Normative implementation contract
 To make a write replayable, supply both `--id` and `--operation-id`; the operation ID must begin with a UTC `YYYYMMDDTHHmmssZ` timestamp, which becomes the generated request time. Dry-run emits canonical XML with `--format xml`; `--format human` emits a stable preview summary and directs callers to XML for the request.
 
 This document defines the first usable repository-local CLI. XML is the
-machine-facing request and result format. The CLI is a secure XML/XPath engine
-with a small set of schema-aware atomic helpers; it is not an autonomous project
-manager.
+machine-facing request and result format. The CLI is a collaborative XML/XPath
+engine with schema-aware helpers. It reports facts and provides explicit
+mechanical operations; users and agents decide how to reconcile upgrades.
 
 ## 1. Invocation and discovery
 
-The repository wrapper is:
+The standard invocation uses the global CLI:
 
 ```text
-dogdouspec.cmd
+dogdouspec
 ```
 
-It invokes the pinned local executable without global installation. From the
-working directory, commands walk ancestors to the nearest `.dogdouspec`
+Vendored installations can use `dogdouspec.cmd` to invoke a pinned executable.
+During source development, `dotnet run --project src/DogdouSpec.Cli/DogdouSpec.Cli.csproj -- <command>`
+uses the current implementation and embedded guidance. From the working
+directory, workspace commands walk ancestors to the nearest `.dogdouspec`
 directory. `--workspace-root` overrides discovery and must name that exact
 directory or its parent project directory.
+Successful implicitly addressed commands emit a warning on stderr when the
+selected checkout has a Git metadata file instead of a directory. Set the
+optional local `DOGDOUSPEC_HOME_WORKSPACE` environment variable to receive an
+advisory when implicit selection differs from the intended home. Neither
+advisory redirects a command or inspects Git remote configuration. Use an
+explicit `--workspace-root` to address an intentionally selected workspace.
 
-All persisted document paths in commands and results are normalized `/`
+Managed workspace document paths in commands and results are normalized `/`
 separated paths relative to `.dogdouspec`:
 
 ```text
@@ -61,7 +69,15 @@ dogdouspec validate
 
 dogdouspec schema show
 dogdouspec schema status
+dogdouspec schema diff
 dogdouspec schema sync
+dogdouspec skill guide
+dogdouspec skill status
+dogdouspec skill diff
+dogdouspec skill sync
+dogdouspec skill export
+dogdouspec skill record
+dogdouspec skill records
 dogdouspec template show
 dogdouspec append --stdin|--file
 dogdouspec task update --stdin|--file
@@ -82,17 +98,19 @@ dogdouspec task scope
 dogdouspec requirement propose --stdin|--file
 dogdouspec change propose --stdin|--file
 dogdouspec change apply --stdin|--file
-dogdouspec backlog add|list|schedule|complete|cancel
+dogdouspec backlog add|list|record|records|schedule|complete|cancel
 dogdouspec transaction apply --stdin|--file
 ```
 
 `transaction apply` is the low-level escape hatch. The Skill normally uses
 templates, `task quick`, `task add/revise/split`, `requirement propose`, `change propose/apply`, `append`, `task update`, and `iteration confirm`.
 
-Every mutating command identifies itself as mutating in help output and uses
-revision protection for each existing document it may change. Low-level writes
+Managed task/specification mutations use revision protection. Low-level writes
 require explicit expected revisions; porcelain helpers may resolve current
-revisions as documented below.
+revisions as documented below. Skill baseline/history is separate collaboration
+metadata in the Skill directory; its commands do not use task revisions or
+product approval gates. Schema-copy synchronization uses its expected schema
+version and workspace writer lock.
 
 ### 2.1 Read-only task selection and scope verification
 
@@ -164,13 +182,13 @@ their normal diagnostic exit codes.
 
 `task context` produces a deterministic, bounded XML or human view for starting or resuming work without loading transient external reports. The Skill requires this read before execution of each selected or resumed Task; use `--no-history` when supplemental records are unnecessary:
 - **Essential Context (Non-truncatable)**: Always contains task identity, objectives, rationale, scope, constraints, origin requirements with key points, acceptance criteria, dependency statuses, active blockers/findings, latest status records, and progression assessment (action category, reason code, recommended/permitted/prohibited actions, and authority boundaries). Constraints are emitted in document order, iteration constraints first (`scope="iteration"` from `spec.xml`), then Task constraints (`scope="task"`), retaining IDs, text, and optional `kind`. Both scopes apply with no implicit override or deduplication. Raw Task queries and `task show` expose only Task-local data and cannot replace this context read.
-- **Fail-Closed Limit Enforcement**: If Essential Context alone exceeds `--max-bytes` (default: 32,768), the command refuses to truncate and fails closed with `LIMIT_EXCEEDED` (exit code 7).
+- **Bounded Blocker Detail**: If Essential Context alone exceeds `--max-bytes` (default: 32,768), the command attempts a compact blocker detail projection. It retains constraints, scope, authority and progression facts, labels the result `context_complete="false"`, reports total and omitted blocker counts, and supplies an exact full-context command. This result is not sufficient to authorize execution. If even this view does not fit, it fails closed with `LIMIT_EXCEEDED` (exit code 7) and an explicit retry command.
 - **Greedy Supplemental Budgeting**: Historical execution records are budgeted greedily into the remaining byte limit; omitted records are reported with `truncated="true"`, `omitted_records="<N>"`, and a copy-pasteable follow-up XPath locator.
 - **Read-Drift Protection**: Verifies snapshot consistency between `tasks.xml` and `spec.xml`, retrying bounded transient drift and failing closed on persistent conflict.
 
 Re-read context after a constraint change. Resolve conflicting constraints before
-execution; if essential context exceeds the limit, increase `--max-bytes`
-instead of bypassing the failed context query.
+execution; if essential context exceeds the limit or is marked incomplete, use
+the supplied full-context command instead of bypassing the required context read.
 
 ### 2.1.3 Bounded history and structured check authoring
 
@@ -191,6 +209,25 @@ This read never replaces effective `task context` before execution.
 (default record summary). Any check flag requires result; exit code requires a
 command. The flags create the existing checks/check structure and `--covers`
 retains criterion links. They do not pass acceptance or supply review approval.
+Successful `task record` and `task block` results use `command="task record"`
+and `command="task block"`, respectively, and include the created record or
+blocker finding as `<record id="..." task="..." document="..." />`.
+For `task record`, `--recorded-by` declares an optional recorder alias
+separate from `--actor`; it is not authenticated identity and is never inferred
+from an operating-system account. Confirmation requests accept an optional
+`recorded_by` attribute retained in history and checked on replay.
+
+Only findings and questions have an active record status; only active findings
+block task completion and iteration continuation. Evidence, attempts,
+discussions and handoffs should be informational; a resolution may be recorded
+as resolved. Use explicit finding IDs with `task record --kind resolution
+--resolve ID ... --summary ...` to resolve reviewed findings in one operation
+instead of closing findings based solely on age. Historical active records
+without finding/question semantics remain readable and produce validation
+advisories. A nonterminal task with completion history produces an advisory in
+`validate` and `task next`; both commands accept a positive `--stale-days N`
+threshold to warn about nonterminal tasks whose committed activity timestamp
+is at least N days old. Evidence and inactivity alone never change task lifecycle.
 Task add/update/revise/review reject new timestamps beyond current UTC plus five
 minutes, allowing continuation at already-committed legacy future metadata.
 Generated task operations clamp to committed create/update time. Verified
@@ -198,11 +235,11 @@ replays preserve original identity and timestamp.
 
 ### 2.2 Backlog lifecycle helpers
 
-`backlog add`, `schedule`, `complete`, and `cancel` are bounded mutating helpers;
-`backlog list` is read-only. Every mutation requires the exact positive
+`backlog add`, `record`, `schedule`, `complete`, and `cancel` are bounded mutating helpers;
+`backlog list` and `records` are read-only. Every mutation requires the exact positive
 `backlog.xml` revision plus stable `--id`, `--operation-id`, `--actor`, and
 `--occurred-at` values at the core boundary. Porcelain may generate omitted
-identity fields: add's item ID and operation ID are unique, actor defaults to
+identity fields and resolve the current revision when omitted: add's item ID and operation ID are unique, actor defaults to
 `DOGDOUSPEC_ACTOR` or `agent`, and time is UTC now. Transitions require the target
 item ID. With an explicit operation ID and omitted time, a valid
 `yyyyMMddTHHmmssZ` prefix supplies deterministic time; otherwise pass time
@@ -217,6 +254,8 @@ or stale unrelated revision fails closed.
 ```powershell
 .\dogdouspec.cmd backlog add --id <ITEM_ID> --operation-id <OP_ID> --actor <ACTOR> --occurred-at <ISO_TIME> --kind defect --severity p1 --summary <TEXT> --statement <TEXT> --rationale <TEXT> --impact <TEXT> --source-iteration <ITERATION_ID> --source-task <TASK_ID> --review-condition <TEXT> --expected-revision <REV> --format xml
 .\dogdouspec.cmd backlog list --status open --kind defect --severity p1 --format xml
+.\dogdouspec.cmd backlog record --id <ITEM_ID> --summary "Partial progress; remaining work is documented here." --format xml
+.\dogdouspec.cmd backlog records --id <ITEM_ID> --last 5 --format xml
 .\dogdouspec.cmd backlog schedule --id <ITEM_ID> --operation-id <OP_ID> --actor <ACTOR> --occurred-at <ISO_TIME> --resolving-task <TASK_ID> --expected-revision <REV> --format xml
 .\dogdouspec.cmd backlog complete --id <ITEM_ID> --operation-id <OP_ID> --actor <ACTOR> --occurred-at <ISO_TIME> --resolving-task <TASK_ID> --expected-revision <REV> --format xml
 .\dogdouspec.cmd backlog cancel --id <ITEM_ID> --operation-id <OP_ID> --actor <ACTOR> --occurred-at <ISO_TIME> --expected-revision <REV> --format xml
@@ -226,10 +265,37 @@ Every item requires a source iteration or Task, non-empty impact, and exactly
 one target iteration or review condition. Defect items additionally require a
 `kind=defect` index term and severity `p0` through `p3`. Scheduling permits only
 `open -> scheduled`; completion and cancellation permit `open|scheduled` to a
-terminal state. Terminal items are immutable. `--resolving-task` writes a
+terminal state. Closed lifecycle status cannot be changed, while informational
+follow-up records may still be appended. `--resolving-task` on a transition writes a
 `resolved-by` reference on the backlog receipt as traceable evidence; it never
 changes Task origin or any `tasks.xml` document. Actor separation is recorded
 provenance, not authenticated identity.
+
+`record` requires a non-empty free-text `--summary`, leaves status unchanged and
+appends an informational discussion to the existing `<records>` container.
+`schedule`, `complete` and `cancel` accept an optional `--summary`; omitting it
+retains the previous generic lifecycle summary and legacy request fingerprint.
+An explicitly supplied summary or check participates in retry identity, including
+exact CR/LF text. The returned operation identity lets callers replay a note
+without appending it twice. Notes on historical events do not move `updated_at`
+backwards. No percentages, new lifecycle states or separate history ledger exist.
+
+Notes/transitions may also supply `--check-command`, `--check-result`,
+`--check-exit-code`, `--check-kind` and `--check-summary`, using the existing
+`<checks>` structure. Any check requires `--check-result passed|failed|skipped`;
+an exit code additionally requires a command. The default kind is `command` and
+the default check summary is the user summary or a generic check description.
+Notes use `related-to` for optional `--resolving-task` references. Transition
+task references retain `resolved-by`. Evidence is reported metadata: a failed
+check is not a new prohibition on caller-selected completion or cancellation.
+Summary, checks and task links remain optional for closure.
+
+`records --id <ID> [--last 5]` returns `<backlog-records>` with item ID/status,
+document revision, `total_records`, selected `count` and `omitted_records`, plus
+the selected existing records in append order. The count includes lifecycle
+receipts, and includes follow-up notes on closed items. `--last` must be positive.
+`--format human` includes summaries, checks and task links. The query does not
+write, acquire the workspace writer lock or invoke startup recovery.
 
 ## 3. Result and diagnostic envelope
 
@@ -395,8 +461,8 @@ ambiguous or missing candidates require an explicit iteration.
   other. The Skill must read that context before starting or resuming work.
 
 Fresh workspaces receive these embedded schema and Skill resources. Existing
-workspaces refresh them through the Guide-first `schema status/sync` and
-`skill status/sync` upgrade contract. The optional XML extension requires no
+workspaces inspect them through `schema status/diff` and `skill status/diff`,
+read the focused upgrade guide, and choose the explicit sync commands. The optional XML extension requires no
 managed-document migration; synchronization does not edit existing XML or
 `AGENTS.md`. Callers reconcile repository or shared bootstrap instructions to
 require the effective-context read.
@@ -541,17 +607,18 @@ serialization where possible.
 ```powershell
 dogdouspec schema show --name tasks --version 1.0
 dogdouspec schema status --version 1.0 --format xml
+dogdouspec schema diff --name tasks --version 1.0 --format xml
 dogdouspec template show --name record.discussion --version 1.0
 ```
 
-`schema show`, `schema status`, and `template show` are read-only. `schema show`
+`schema show`, `schema status`, `schema diff`, and `template show` are read-only. `schema show`
 and `template show` write exact embedded resources to stdout. `schema status`
 reports whether each optional readable copy under `.dogdouspec/_schema` is
 matching, modified, or missing; exit code `1` means differences were found.
 Templates are valid examples, not hidden scripts. An Agent copies a template,
 replaces example identity and content, validates it, then submits it.
 
-After the calling Agent reads `dogdouspec skill guide --all`, assesses the
+After the calling Agent reads `dogdouspec skill guide --file references/upgrade.md`, assesses the
 repository, and determines that readable schema copies should be refreshed, it
 may invoke:
 
@@ -576,6 +643,66 @@ V1 templates include:
 - `iteration.create` (creation intent for `iteration create --file`)
 - `knowledge.entry`
 - `backlog.item`
+
+### 6.1 Collaborative Skill customization and upgrades
+
+Skill commands default to `.agents/skills/dogdouspec` relative to the working
+directory. `--output-dir PATH` selects the owning Skill directory, including a
+shared ancestor installation. Guide reads the current binary's embedded content.
+
+```powershell
+dogdouspec skill guide --file references/upgrade.md
+dogdouspec skill status --format xml
+dogdouspec skill diff --file references/authority.md --format xml
+dogdouspec skill record --summary "Why the guidance changed and what changed" --format xml
+dogdouspec skill records --last 5 --format xml
+dogdouspec skill sync --force --format xml
+```
+
+The single `.skill-state.xml` stores `baseline` and `history` under
+`skill-state format_version="1"`. Baseline fields are `cli_version`, `synced_at`,
+`content_normalization="utf8-lf"` and relative file `path` / `sha256`. Only CRLF
+is normalized to LF; other text remains significant. History records contain
+generated `id`, `created_at`, `cli_version` and free-text `summary`.
+
+Users/agents edit Markdown directly. Recording intent is optional. `record`
+appends history without refreshing the baseline; `records --last N` returns the
+last N entries in append order and does not write. History is not interpreted as
+instructions, proof of current customization, or an upgrade decision.
+
+`status` retains the existing `matching/modified/missing/extra` states and adds
+per-file `provenance`, `local_changed` and `embedded_changed`. Missing or unusable
+baselines produce unknown provenance. The metadata file is excluded from content
+comparison. `automatic_upgrade` is advisory: `ready`, `review-needed`, `unknown`
+or `not-needed`. Retained customization can produce differences even after
+successfully adopting the current embedded baseline.
+
+`sync --force` and `export --output-dir PATH` overwrite the current managed file
+set, publish its baseline after the writes, and preserve history and unmanaged
+files. They do not require customization logs or discard acknowledgements.
+`workspace init` stamps a new installation but does not certify existing or
+mixed Skill contents. Sync does not edit `AGENTS.md` or migrate managed XML.
+
+`skill diff` and `schema diff` compare local content to current embedded content,
+with `--format unified` (default) or `xml`. No Git or old binary is required.
+Hashes cannot reconstruct old text; these are not three-way merges. Retired
+Skill files are shown with `sync_action="preserve"`, not deleted. Status/diff
+exit 0 for matching content, 1 for reported differences, and nonzero errors for
+invalid arguments or failed operations; 1 is not an upgrade refusal.
+An already absent retired file is not an extra content entry. Explicitly
+comparing that baseline path returns an empty diff. Text comparison errors name
+the file and return a filesystem diagnostic without partial stdout; inputs must
+be UTF-8 text representable in XML. XML diff payloads preserve carriage returns
+through entity references. Sync receipts list local customizations only when
+their content differs from the target being written, including preexisting local
+files at newly managed paths. Without a usable baseline, differing files are
+listed with `provenance="unknown-provenance"`. Absolute receipt paths use platform separators.
+
+`guide --file` selects one embedded document, while `--all` remains available
+for the whole guide. They are mutually exclusive. Export writes UTF-8 files;
+the executable also emits UTF-8 stdout/stderr on Windows. Build/test selection
+depends on changed inputs and repository rules. In this source repository,
+Skill Markdown and XSDs are embedded product inputs and require `build.cmd`.
 
 ## 7. Generic append
 
@@ -741,6 +868,55 @@ identity. DogdouSpec does not prove who controls an actor string; repositories
 needing authenticated review must enforce that in their surrounding Git/CI or
 identity system.
 
+### 8.1.1 Review recording and discovery conveniences
+
+```powershell
+dogdouspec task review record --task <TASK_ID> --iteration <ITERATION_ID> --summary "Reviewed the implementation; one follow-up remains." --actor reviewer --result changes-requested --format xml
+dogdouspec task review status --task <TASK_ID> --iteration <ITERATION_ID> --format xml
+dogdouspec task review records --task <TASK_ID> --iteration <ITERATION_ID> --last 5 --format xml
+```
+
+`record` requires a non-empty summary. Actor defaults to `agent`; result is
+optional (`approved` or `changes-requested`). Omitted results are unspecified,
+including when the prose says approved. The helper appends an informational
+discussion record with `activity=review` and optional `review-result` index
+terms. A summary digest distinguishes exact CR/LF content during retries. Existing
+schemas are reused. Every task state accepts these notes; terminal-task metadata
+and formal submissions remain historical facts. A declared result is reported
+metadata: it does not transition a task, create an active finding, change criteria
+or configuration, or supply formal approval. Callers select subsequent actions.
+
+`--dry-run` previews without writing. `--expected-revision` is optional porcelain
+discovery; exact revision and replay rules remain those of `task update`.
+`--operation-id` and `--occurred-at` are optional. An explicit operation ID needs
+a UTC `yyyyMMddTHHmmssZ` prefix when time is omitted. Without an explicit operation,
+identity/time are generated automatically using the task timestamp policy.
+The mutation envelope includes `review-identity` with iteration/task, operation,
+record, actor and timestamp. Reuse the returned identity, payload and revision for
+retries. Dry-run also returns identity for applying the same intended append.
+
+`status` returns `task-review-status` with task state/revision, configured review
+requirement, note count/latest note, submission count/latest formal submission,
+and convenience commands. Latest summaries are bounded to 240 UTF-16 code units,
+without splitting surrogate pairs, with explicit truncation metadata. `records`
+returns `task-review-records` containing recent `review` entries in persisted
+record append order, each with `source=record|submission`, optional result, and
+the full original record. Formal entries are identified by their actual submission
+links; prose is never interpreted as approval. Counts include both sources;
+default `--last` is 5 (range 1..10000), with omission/truncation metadata.
+Both readers accept `--max-bytes` (default 32768, maximum 4194304) and fail without
+partial output if the selected XML exceeds the limit. XML uses canonical
+serialization preserving text values. Human output labels sources and results.
+Readers never acquire the workspace writer lock or invoke startup recovery.
+
+All three commands use existing iteration discovery: supply `--iteration` when
+the active iteration is ambiguous or when selecting an older iteration.
+Task context includes a compact essential `review-summary` and a status command,
+including with `--no-history`. Existing formal submission semantics, raw request
+shapes, diagnostic codes and exit codes remain compatible. Diagnostic messages
+now explain configuration/state/attribution/finding conditions and offer specific
+inspection or informational recording commands.
+
 ## 8.2 Task addition, revision, and splitting
 
 ```powershell
@@ -798,6 +974,56 @@ dogdouspec change apply `
 
 1. `change propose`: A recovery-backed multi-document mutation across `spec.xml` and `tasks.xml`, valid only while the iteration is `active`. It requires at least one active `finding` record, freezes target tasks to `blocked`, persists each freeze reason, and adds proposed requirements to `spec.xml`. The first finding task receives a deterministic receipt containing the change summary and a canonical-request `request-sha256` fingerprint. An identical immediate replay returns `already_applied`; any semantic payload difference or later revision drift fails.
 2. `change apply`: Applied during iteration `status="replanning"`. It must resolve a finding, dispose a task, or add a successor (no-op requests fail); it resolves active finding records, persists every disposition rationale, sets terminal task dispositions (`superseded`/`transferred`/`cancelled`), adds successor tasks, and appends one deterministic receipt with the canonical-request fingerprint. Fails with `CHANGE_APPLICATION_INVALID` (exit 4) if iteration status is not `replanning`.
+
+Change proposals and applications support multiple task owners in a single
+atomic request. Terminal dispositions through change application, task update or split reject
+remaining active findings and identify them. Resolve findings explicitly before
+or in the same disposition request. A change application may dispose multiple
+tasks and add successors atomically; each receipt owner has a deterministic
+owner-local operation ID, while the primary receipt identifies the complete
+request. During replanning, `change apply` may explicitly resolve a stranded
+active finding on an already superseded, cancelled or transferred task; it
+preserves the terminal task's metadata and appends a cited resolution record.
+It cannot reopen a terminal task. Continuation readiness and confirmation both
+check active findings, including findings on terminal tasks.
+
+The confirmation request template lists all optional sections in the accepted
+order: summary, new_design_decision, requirements, questions, design,
+acceptance, rationale. Include only sections relevant to the action. Rationale
+must follow acceptance in requests and is mandatory for waivers. Persisted
+confirmation history has its own canonical ordering; it is not a request.
+
+#### Atomic cross-iteration transfer
+
+`task transfer --iteration FROM --task ID --to-iteration TO
+--expected-revision N --expected-to-revision M --successor-title TITLE
+--summary REASON [--carry-findings] [--origin REQUIREMENT ...]
+[--successor-id ID] [--operation-id ID] [--actor ALIAS] [--recorded-by ALIAS]
+[--dry-run]` creates a pending successor
+and marks the original transferred in one revision-checked recovery-backed
+transaction. Explicit destination origins must be approved; otherwise the task
+supports its destination iteration. Scope, constraints, prerequisite references
+and acceptance criteria are carried, with fresh IDs for owned criteria and
+constraints. Dependency relations are preserved and scopes are narrowed relative
+to the destination document and iteration. Objective, rationale and agent are
+carried. Task context is replaced with the transfer summary; source key points
+and design snapshots are not copied. Review configuration is carried, but
+acceptance results and review submissions are not carried.
+Active findings require explicit `--carry-findings`: each is re-recorded with a
+project-scoped citation and the original is marked superseded, not resolved.
+Carried options receive deterministic fresh IDs. `--recorded-by` must be a token
+and is stored on both handoff records. Carried findings retain their original
+recorder when present, otherwise they use the transfer recorder. Recorder intent
+is included in replay checks. Duplicate origin IDs are ignored consistently.
+Both tasks retain handoff history. Provide stable operation and successor IDs
+for immediate replay. Dry-run validates both prospective documents without
+publishing them.
+
+The mutation envelope returns one `<record>` entry per created record, in this
+order: `OPERATION-successor-receipt` on the successor task,
+`OPERATION-receipt` on the source task, then `OPERATION-finding-N` on the
+successor for each carried finding (one-based source order). Preview, commit and
+replay return the same IDs, task IDs and document paths.
 
 `request-sha256` is an idempotency fingerprint over canonical request XML. It does not provide a signature, authenticity guarantee, or evidence integrity claim.
 

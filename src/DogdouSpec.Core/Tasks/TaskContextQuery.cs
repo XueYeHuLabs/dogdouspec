@@ -36,6 +36,8 @@ public static class TaskContextQuery
             return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, "max-bytes must be a positive integer.") });
         }
 
+        taskId = taskId.Trim();
+
         var (discoverSuccess, root, discoverError) = WorkspaceDiscovery.FindWorkspaceRoot(workspaceRoot, Environment.CurrentDirectory);
         if (!discoverSuccess || discoverError != null)
         {
@@ -445,6 +447,7 @@ public static class TaskContextQuery
             AcceptanceCriteria = acceptanceList,
             ActiveBlockers = activeBlockers,
             LatestStatusRecords = latestStatusRecords,
+            ReviewSummary = TaskReviewHistory.ContextSummary(taskElem, resolvedIterId, tasksRevision),
 
             ActionCategory = actionCategory,
             ReasonCode = reasonCode,
@@ -469,11 +472,43 @@ public static class TaskContextQuery
         if (result.TotalBytes > maxBytes)
         {
             var breakdown = ComputeSectionSizeBreakdown(result);
+            var fullBytes = result.TotalBytes;
+            var fullCommand = $"dogdouspec task context --task {taskId} --iteration {resolvedIterId} --no-history --max-bytes {fullBytes + 1024} --format xml";
+            if (activeBlockers.Count > 0)
+            {
+                // Keep constraints and authority facts intact. Only blocker detail
+                // may be condensed; partial context must be clearly identified.
+                result.CompactBlockers = true;
+                result.TotalBlockers = activeBlockers.Count;
+                result.DueBlockers = activeBlockers.Count(b => b.IsDue);
+                result.FullContextCommand = fullCommand;
+                result.Truncated = true;
+                int left = 0, right = activeBlockers.Count, best = -1;
+                while (left <= right)
+                {
+                    int count = left + (right - left) / 2;
+                    result.ActiveBlockers = activeBlockers.Take(count).ToArray();
+                    FinalizeTotalBytes(result);
+                    if (result.TotalBytes <= maxBytes)
+                    {
+                        best = count;
+                        left = count + 1;
+                    }
+                    else
+                        right = count - 1;
+                }
+                if (best >= 0)
+                {
+                    result.ActiveBlockers = activeBlockers.Take(best).ToArray();
+                    FinalizeTotalBytes(result);
+                    return (true, result, Array.Empty<Diagnostic>());
+                }
+            }
             return (false, null, new[]
             {
                 Diagnostic.Error(
                     DiagnosticCodes.LimitExceeded,
-                    $"Essential task context ({result.TotalBytes} bytes) exceeds the byte limit of {maxBytes} bytes. Section size breakdown: [{breakdown}]. Increase --max-bytes or refine task scope.",
+                    $"Essential task context ({fullBytes} bytes) exceeds the byte limit of {maxBytes} bytes. Section size breakdown: [{breakdown}]. Retry with: {fullCommand}",
                     $"{resolvedIterId}/tasks.xml")
             });
         }
@@ -550,7 +585,7 @@ public static class TaskContextQuery
                         sections.Add(("core-metadata", metaBytes));
                     }
 
-                    foreach (var sectionName in new[] { "scope", "constraints", "origin-requirements", "acceptance", "blockers", "latest-status-records", "progression-facts" })
+                    foreach (var sectionName in new[] { "scope", "constraints", "origin-requirements", "acceptance", "blockers", "latest-status-records", "review-summary", "progression-facts" })
                     {
                         var el = essential.Element(sectionName);
                         if (el != null)

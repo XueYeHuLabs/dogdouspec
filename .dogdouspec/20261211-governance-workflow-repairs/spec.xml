@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<iteration id="20261211-governance-workflow-repairs" schema_version="1.0" revision="2" kind="feature" status="completed" created_at="2026-12-11T01:27:51Z" updated_at="2026-12-11T05:28:07Z" completed_at="2026-12-11T05:28:07Z">
+  <index>
+    <summary>[Completed] Owner accepted all governance workflow repair criteria and instructed iteration completion after two-round review-fix verification and Skill baseline synchronization.</summary>
+  </index>
+  <product>
+    <objective>Eliminate unrecoverable replanning states and reduce friction in bounded, authoritative workflow operations.</objective>
+    <deliverables>
+      <deliverable id="20261211-deliv-workflow-repairs">
+        <index>
+          <summary>Verified workflow repairs.</summary>
+        </index>
+        <description>Implementation, sanitized regression fixtures, and aligned product guidance.</description>
+      </deliverable>
+    </deliverables>
+    <scope>
+      <included />
+      <excluded />
+    </scope>
+    <requirements>
+      <requirement id="20261211-req-workflow-repairs" status="approved">
+        <index>
+          <summary>Harden governance transitions and workflow usability.</summary>
+        </index>
+        <statement>Prevent stranded findings; support atomic multi-owner change application and cross-iteration task transfer; align readiness and confirmation, improve bounded context, recorder attribution, record receipts and status guidance, and add advisory governance diagnostics.</statement>
+        <rationale>Preserve explicit authority, durable records, and recovery without requiring manual state edits or source-specific examples.</rationale>
+      </requirement>
+    </requirements>
+    <acceptance>
+      <criterion id="20261211-crit-replan-recovery" decision="accepted">Terminal disposition guards, explicit recovery, multi-task application, readiness and replay are verified.</criterion>
+      <criterion id="20261211-crit-workflow-usability" decision="accepted">Workflow templates, bounded context, mutation receipts, status semantics, transfer and provenance/advisory behavior are verified.</criterion>
+      <criterion id="20261211-crit-sanitization" decision="accepted">New fixtures and guidance contain no private source identifiers; full build and tests pass.</criterion>
+    </acceptance>
+  </product>
+  <confirmations>
+    <confirmation id="20261211T000000Z-confirm-governance-workflow-repairs-activation" action="activate" decision="accepted" actor="iteration-creator" decided_at="2026-12-11T01:27:51Z">
+      <summary>Initial iteration activation.</summary>
+      <requirements>
+        <requirement target="20261211-req-workflow-repairs" decision="approved" />
+      </requirements>
+    </confirmation>
+    <confirmation id="20261211T052807Z-confirm-governance-workflow-repairs-complete" action="complete" decision="accepted" actor="owner" recorded_by="agent" decided_at="2026-12-11T05:28:07Z">
+      <summary>Owner accepted all governance workflow repair criteria and instructed iteration completion after two-round review-fix verification and Skill baseline synchronization.</summary>
+      <acceptance>
+        <criterion target="20261211-crit-replan-recovery" decision="accepted" />
+        <criterion target="20261211-crit-workflow-usability" decision="accepted" />
+        <criterion target="20261211-crit-sanitization" decision="accepted" />
+      </acceptance>
+    </confirmation>
+  </confirmations>
+</iteration>

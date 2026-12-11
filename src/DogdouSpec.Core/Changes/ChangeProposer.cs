@@ -249,6 +249,15 @@ public static class ChangeProposer
             return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument, $"change-propose @occurred_at '{occurredAt}' cannot be earlier than spec updated_at '{specRoot.Attribute("updated_at")?.Value}'.", normSpecDocPath) });
         }
 
+        var findingRecords = reqRoot.Elements("finding_record").ToList();
+        var findingOwners = findingRecords.Select(f => (string?)f.Attribute("task")).OfType<string>()
+            .Distinct(StringComparer.Ordinal).ToArray();
+        var ownerOperations = findingOwners.Select((owner, index) => (owner, operation: index == 0
+            ? proposeId : $"{proposeId}-owner-{index + 1}")).ToDictionary(x => x.owner, x => x.operation, StringComparer.Ordinal);
+        string OwnerOperation(string? owner) => owner != null && ownerOperations.TryGetValue(owner, out var operation)
+            ? operation : proposeId;
+        var operationIds = ownerOperations.Values.ToHashSet(StringComparer.Ordinal);
+
         // 3. Validate Proposed Requirements
         var proposedReqsContainer = reqRoot.Element("proposed_requirements");
         var proposedReqs = proposedReqsContainer?.Elements("requirement").ToList() ?? new List<XElement>();
@@ -270,19 +279,11 @@ public static class ChangeProposer
                 return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.OwnerDecisionRequired, $"Proposed requirement '{reqId}' must have status='proposed'. Found: '{status}'.", normSpecDocPath) });
             }
 
-            // Stamp operation_id on records
-            var records = req.Element("records")?.Elements("record");
-            if (records != null)
-            {
-                foreach (var r in records)
-                {
-                    r.SetAttributeValue("operation_id", proposeId);
-                }
-            }
+            // Requirement history is covered by the primary request receipt;
+            // only task/backlog/knowledge records may carry operation IDs.
         }
 
         // 4. Validate Finding Records and Freeze Tasks
-        var findingRecords = reqRoot.Elements("finding_record").ToList();
         if (findingRecords.Count == 0)
         {
             return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.SchemaValidationError, "change-propose requires at least one <finding_record>; the active finding is the durable proposal receipt.", normTasksDocPath) });
@@ -329,7 +330,7 @@ public static class ChangeProposer
 
             if (rec != null)
             {
-                rec.SetAttributeValue("operation_id", proposeId);
+                rec.SetAttributeValue("operation_id", OwnerOperation(targetTaskId));
             }
         }
 
@@ -337,7 +338,7 @@ public static class ChangeProposer
         // preceding committed state. A later owner decision or task edit must
         // be re-read and explicitly reconciled rather than replayed blindly.
         var existingOperationRecords = tasksRoot.Descendants("record")
-            .Where(r => string.Equals(r.Attribute("operation_id")?.Value, proposeId, StringComparison.Ordinal))
+            .Where(r => operationIds.Contains((string?)r.Attribute("operation_id") ?? string.Empty))
             .ToList();
         var receiptId = proposeId + "-receipt";
         var existingReceipt = existingOperationRecords.FirstOrDefault(r => string.Equals(r.Attribute("id")?.Value, receiptId, StringComparison.Ordinal));
@@ -354,7 +355,21 @@ public static class ChangeProposer
 
             var storedFingerprint = existingReceipt.Element("index")?.Elements("term")
                 .FirstOrDefault(t => string.Equals(t.Attribute("key")?.Value, "request-sha256", StringComparison.Ordinal))?.Attribute("value")?.Value;
-            if (!string.Equals(storedFingerprint, requestFingerprint, StringComparison.Ordinal))
+            var findingsMatch = findingRecords.All(fr =>
+            {
+                var owner = tasksRoot.Elements("task").FirstOrDefault(t => (string?)t.Attribute("id") == (string?)fr.Attribute("task"));
+                var requested = fr.Element("record")!;
+                var stored = owner?.Element("records")?.Elements("record").FirstOrDefault(r => (string?)r.Attribute("id") == (string?)requested.Attribute("id"));
+                return (string?)owner?.Attribute("status") == "blocked" &&
+                    stored != null && GenericAppender.AreElementsCanonicallyEqual(stored, requested);
+            });
+            var requirementsMatch = proposedReqs.All(req =>
+            {
+                var stored = specRoot.Element("product")?.Element("requirements")?.Elements("requirement")
+                    .FirstOrDefault(r => (string?)r.Attribute("id") == (string?)req.Attribute("id"));
+                return stored != null && GenericAppender.AreElementsCanonicallyEqual(stored, req);
+            });
+            if (!string.Equals(storedFingerprint, requestFingerprint, StringComparison.Ordinal) || !findingsMatch || !requirementsMatch)
             {
                 return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.IdempotencyConflict, $"Change proposal operation '{proposeId}' was already applied with a different semantic request fingerprint.", normTasksDocPath) });
             }
@@ -397,7 +412,7 @@ public static class ChangeProposer
                 using var fs = File.OpenRead(doc.FullPath);
                 using var reader = SecureXmlReaderFactory.CreateReader(fs);
                 var candidate = XDocument.Load(reader);
-                if (candidate.Descendants().Any(e => string.Equals(e.Attribute("operation_id")?.Value, proposeId, StringComparison.Ordinal)))
+                if (candidate.Descendants().Any(e => operationIds.Contains((string?)e.Attribute("operation_id") ?? string.Empty)))
                 {
                     return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.IdempotencyConflict, $"Operation ID '{proposeId}' already exists in document '{doc.RelativePath}'.", normTasksDocPath) });
                 }
@@ -520,7 +535,7 @@ public static class ChangeProposer
                 new XAttribute("status", "informational"),
                 new XAttribute("created_at", occurredAt),
                 new XAttribute("actor", actor),
-                new XAttribute("operation_id", proposeId),
+                new XAttribute("operation_id", OwnerOperation(targetTaskId)),
                 new XElement("summary", $"Task frozen for change proposal '{proposeId}'."),
                 new XElement("impact", ft.Attribute("reason")?.Value ?? "No explicit freeze reason was supplied.")));
         }

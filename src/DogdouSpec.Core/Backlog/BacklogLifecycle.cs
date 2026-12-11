@@ -1,6 +1,4 @@
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 using DogdouSpec.Core.Diagnostics;
@@ -34,7 +32,11 @@ public sealed record BacklogTransitionInput(
     string OperationId,
     string Actor,
     DateTimeOffset OccurredAt,
-    string? ResolvingTask);
+    string? ResolvingTask,
+    string? Summary = null,
+    IReadOnlyList<BacklogCheck>? Checks = null);
+
+public sealed record BacklogCheck(string Kind, string Result, string Summary, string? Command = null, int? ExitCode = null);
 
 public static class BacklogLifecycle
 {
@@ -62,6 +64,13 @@ public static class BacklogLifecycle
         {
             return Failure(DiagnosticCodes.InvalidArgument,
                 "--kind, --summary, --statement, --rationale, and --impact must be non-empty.");
+        }
+
+        string?[] text = [input.Actor, input.Kind, input.Severity, input.Summary, input.Statement, input.Rationale,
+            input.Impact, input.TargetIteration, input.ReviewCondition, .. input.SourceIterations, .. input.SourceTasks];
+        if (!IsValidXmlText(text))
+        {
+            return Failure(DiagnosticCodes.InvalidArgument, "Backlog add arguments contain unsupported XML characters.");
         }
 
         if (input.SourceIterations.Count + input.SourceTasks.Count == 0)
@@ -111,7 +120,7 @@ public static class BacklogLifecycle
             }
         }
 
-        var requestFingerprint = Fingerprint(new XElement("backlog-add",
+        var request = new XElement("backlog-add",
             new XAttribute("id", input.Id),
             new XAttribute("operation_id", input.OperationId),
             new XAttribute("actor", input.Actor),
@@ -125,9 +134,23 @@ public static class BacklogLifecycle
             new XElement("sources",
                 input.SourceIterations.Select(id => new XElement("iteration", id)),
                 input.SourceTasks.Select(id => new XElement("task", id))),
-            hasTarget ? new XElement("target-iteration", input.TargetIteration) : new XElement("review-condition", input.ReviewCondition)));
+            hasTarget ? new XElement("target-iteration", input.TargetIteration) : new XElement("review-condition", input.ReviewCondition));
+        var requestFingerprint = RequestFingerprint.Canonical(request);
 
-        var replay = CheckReplay(backlog, input.Id, input.OperationId, "add", requestFingerprint, expectedRevision, actualRevision);
+        // Legacy fingerprints normalized newlines. Confirm the original prose against
+        // the stored item before accepting a request that matches only the legacy hash.
+        bool MatchesLegacyAdd(XElement receipt, string storedFingerprint)
+        {
+            if (!RequestFingerprint.MatchesLegacy(request, storedFingerprint)) return false;
+            var item = receipt.Ancestors("item").First();
+            return item.Element("index")?.Element("summary")?.Value == input.Summary &&
+                item.Element("statement")?.Value == input.Statement &&
+                item.Element("rationale")?.Value == input.Rationale &&
+                item.Element("impact")?.Value == input.Impact &&
+                (hasTarget || item.Element("review_condition")?.Value == input.ReviewCondition);
+        }
+
+        var replay = CheckReplay(backlog, input.Id, input.OperationId, "add", requestFingerprint, expectedRevision, actualRevision, MatchesLegacyAdd);
         if (replay.Handled)
         {
             return replay.Success
@@ -203,6 +226,32 @@ public static class BacklogLifecycle
         string workspaceRoot, int expectedRevision, BacklogTransitionInput input, bool dryRun = false) =>
         Transition(workspaceRoot, expectedRevision, input, "cancel", "cancelled", dryRun);
 
+    public static (bool Success, MutationEnvelope? Envelope, IReadOnlyList<Diagnostic> Diagnostics) Record(
+        string workspaceRoot, int expectedRevision, BacklogTransitionInput input, bool dryRun = false) =>
+        Transition(workspaceRoot, expectedRevision, input, "record", null, dryRun);
+
+    public static (bool Success, BacklogRecordsResult? Result, IReadOnlyList<Diagnostic> Diagnostics) Records(
+        string workspaceRoot, string itemId, int last = 5)
+    {
+        if (!ProjectSemanticIndex.IsValidTimeFirstId(itemId) || last < 1)
+        {
+            return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.InvalidArgument,
+                "A valid backlog --id and a positive --last are required.") });
+        }
+        var (loaded, backlog, revision, diagnostics) = LoadBacklog(workspaceRoot);
+        if (!loaded || backlog == null) return (false, null, diagnostics);
+        var item = backlog.Root?.Element("items")?.Elements("item")
+            .SingleOrDefault(element => (string?)element.Attribute("id") == itemId);
+        if (item == null)
+        {
+            return (false, null, new[] { Diagnostic.Error(DiagnosticCodes.DanglingReference,
+                $"Backlog item '{itemId}' does not exist.", BacklogDocument) });
+        }
+        var records = item.Element("records")?.Elements("record").ToList() ?? [];
+        return (true, new BacklogRecordsResult(itemId, (string?)item.Attribute("status") ?? string.Empty,
+            revision, records.Count, records.TakeLast(last).Select(record => new XElement(record)).ToList()), Array.Empty<Diagnostic>());
+    }
+
     public static (bool Success, BacklogListResult? Result, IReadOnlyList<Diagnostic> Diagnostics) List(
         string workspaceRoot, string? status = null, string? kind = null, string? severity = null)
     {
@@ -244,12 +293,30 @@ public static class BacklogLifecycle
     }
 
     private static (bool Success, MutationEnvelope? Envelope, IReadOnlyList<Diagnostic> Diagnostics) Transition(
-        string workspaceRoot, int expectedRevision, BacklogTransitionInput input, string action, string newStatus, bool dryRun = false)
+        string workspaceRoot, int expectedRevision, BacklogTransitionInput input, string action, string? newStatus, bool dryRun = false)
     {
         var inputDiagnostics = ValidateCommon(expectedRevision, input.Id, input.OperationId, input.Actor);
         if (inputDiagnostics.Count > 0)
         {
             return (false, null, inputDiagnostics);
+        }
+        if ((action == "record" && string.IsNullOrWhiteSpace(input.Summary)) ||
+            (input.Summary != null && string.IsNullOrWhiteSpace(input.Summary)))
+        {
+            return Failure(DiagnosticCodes.InvalidArgument, "--summary must be non-empty when supplied; backlog record requires it.");
+        }
+        if (input.Checks?.Any(check => string.IsNullOrWhiteSpace(check.Kind) || string.IsNullOrWhiteSpace(check.Summary) ||
+            check.Result is not ("passed" or "failed" or "skipped") ||
+            (check.ExitCode.HasValue && string.IsNullOrWhiteSpace(check.Command))) == true)
+        {
+            return Failure(DiagnosticCodes.InvalidArgument,
+                "Checks require kind, summary and a passed, failed or skipped result; an exit code also requires a command.");
+        }
+        string?[] text = [input.Actor, input.Summary, input.ResolvingTask,
+            .. (input.Checks ?? []).SelectMany(check => new[] { check.Kind, check.Summary, check.Command })];
+        if (!IsValidXmlText(text))
+        {
+            return Failure(DiagnosticCodes.InvalidArgument, "Backlog record arguments contain unsupported XML characters.");
         }
         var (loaded, backlog, actualRevision, loadDiagnostics) = LoadBacklog(workspaceRoot);
         if (!loaded || backlog == null)
@@ -265,13 +332,18 @@ public static class BacklogLifecycle
             }
         }
 
-        var requestFingerprint = Fingerprint(new XElement("backlog-transition",
+        var request = new XElement("backlog-transition",
             new XAttribute("id", input.Id),
             new XAttribute("operation_id", input.OperationId),
             new XAttribute("actor", input.Actor),
             new XAttribute("occurred_at", FormatTime(input.OccurredAt)),
             new XAttribute("action", action),
-            string.IsNullOrWhiteSpace(input.ResolvingTask) ? null : new XAttribute("resolving_task", input.ResolvingTask)));
+            string.IsNullOrWhiteSpace(input.ResolvingTask) ? null : new XAttribute("resolving_task", input.ResolvingTask),
+            input.Summary == null ? null : new XElement("summary", input.Summary),
+            ChecksElement(input.Checks));
+        // Keep the released fingerprint for transitions without the new prose or checks.
+        var requestFingerprint = input.Summary != null || input.Checks?.Count > 0
+            ? RequestFingerprint.Canonical(request) : RequestFingerprint.Legacy(request);
         var replay = CheckReplay(backlog, input.Id, input.OperationId, action, requestFingerprint, expectedRevision, actualRevision);
         if (replay.Handled)
         {
@@ -291,7 +363,7 @@ public static class BacklogLifecycle
             return Failure(DiagnosticCodes.DanglingReference, $"Backlog item '{input.Id}' does not exist.");
         }
         var oldStatus = (string?)item.Attribute("status") ?? string.Empty;
-        if (oldStatus is "completed" or "cancelled")
+        if (action != "record" && oldStatus is ("completed" or "cancelled"))
         {
             return Failure(DiagnosticCodes.TaskImmutable, $"Backlog item '{input.Id}' is terminal with status '{oldStatus}'.");
         }
@@ -310,8 +382,11 @@ public static class BacklogLifecycle
         }
 
         var at = FormatTime(input.OccurredAt);
-        item.SetAttributeValue("status", newStatus);
-        item.SetAttributeValue("updated_at", at);
+        if (newStatus != null) item.SetAttributeValue("status", newStatus);
+        if (action != "record" || !DateTimeOffset.TryParse((string?)item.Attribute("updated_at"), CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal, out var previousUpdate) ||
+            DateTimeOffset.Parse(at, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal) >= previousUpdate)
+            item.SetAttributeValue("updated_at", at);
         var records = item.Element("records");
         if (records == null)
         {
@@ -319,8 +394,8 @@ public static class BacklogLifecycle
             item.Add(records);
         }
         records.Add(Receipt(input.OperationId, input.Actor, at, action, requestFingerprint,
-            "resolution", action is "complete" or "cancel" ? "resolved" : "informational",
-            $"Backlog item {action} transition applied through the public lifecycle helper.", input.ResolvingTask));
+            action == "record" ? "discussion" : "resolution", action is "complete" or "cancel" ? "resolved" : "informational",
+            input.Summary ?? $"Backlog item {action} transition applied through the public lifecycle helper.", input.ResolvingTask, input.Checks));
         return Commit(workspaceRoot, "backlog " + action, backlog, actualRevision, dryRun);
     }
 
@@ -340,6 +415,20 @@ public static class BacklogLifecycle
             diagnostics.Add(Diagnostic.Error(DiagnosticCodes.InvalidArgument, "--actor must be non-empty."));
         }
         return diagnostics;
+    }
+
+    private static bool IsValidXmlText(IEnumerable<string?> values)
+    {
+        try
+        {
+            foreach (var value in values)
+                if (value != null) XmlConvert.VerifyXmlChars(value);
+            return true;
+        }
+        catch (XmlException)
+        {
+            return false;
+        }
     }
 
     private static (bool Success, XDocument? Document, int Revision, IReadOnlyList<Diagnostic> Diagnostics) LoadBacklog(string workspaceRoot)
@@ -438,7 +527,7 @@ public static class BacklogLifecycle
 
     private static (bool Handled, bool Success, IReadOnlyList<Diagnostic> Diagnostics) CheckReplay(
         XDocument backlog, string itemId, string operationId, string action, string fingerprint,
-        int expectedRevision, int actualRevision)
+        int expectedRevision, int actualRevision, Func<XElement, string, bool>? matchesLegacy = null)
     {
         var receipts = backlog.Descendants("record")
             .Where(r => string.Equals((string?)r.Attribute("operation_id"), operationId, StringComparison.Ordinal))
@@ -455,7 +544,8 @@ public static class BacklogLifecycle
             .SingleOrDefault(t => string.Equals((string?)t.Attribute("key"), "request-sha256", StringComparison.Ordinal))?.Attribute("value")?.Value;
         var revisionAccepted = expectedRevision == actualRevision || expectedRevision == actualRevision - 1;
         if (receipts.Count != 1 || targetReceipt == null || !string.Equals(storedAction, action, StringComparison.Ordinal) ||
-            !string.Equals(storedFingerprint, fingerprint, StringComparison.Ordinal) || !revisionAccepted)
+            !revisionAccepted || (storedFingerprint != fingerprint &&
+                (storedFingerprint == null || matchesLegacy?.Invoke(targetReceipt, storedFingerprint) != true)))
         {
             return (true, false, new[] { Diagnostic.Error(DiagnosticCodes.IdempotencyConflict,
                 $"Operation ID '{operationId}' was already used with different backlog semantics or revision context.", BacklogDocument) });
@@ -464,7 +554,7 @@ public static class BacklogLifecycle
     }
 
     private static XElement Receipt(string operationId, string actor, string at, string action, string fingerprint,
-        string kind, string status, string summary, string? resolvingTask) =>
+        string kind, string status, string summary, string? resolvingTask, IReadOnlyList<BacklogCheck>? checks = null) =>
         new("record",
             new XAttribute("id", operationId + "-receipt"),
             new XAttribute("kind", kind),
@@ -477,18 +567,20 @@ public static class BacklogLifecycle
                 new XElement("term", new XAttribute("key", "action"), new XAttribute("value", action)),
                 new XElement("term", new XAttribute("key", "request-sha256"), new XAttribute("value", fingerprint))),
             new XElement("summary", summary),
+            ChecksElement(checks),
             string.IsNullOrWhiteSpace(resolvingTask)
                 ? null
-                : new XElement("sources", ProjectRef(resolvingTask, "resolved-by")));
+                : new XElement("sources", ProjectRef(resolvingTask, action == "record" ? "related-to" : "resolved-by")));
+
+    private static XElement? ChecksElement(IReadOnlyList<BacklogCheck>? checks) => checks?.Count > 0
+        ? new XElement("checks", checks.Select(check => new XElement("check", new XAttribute("kind", check.Kind),
+            new XAttribute("result", check.Result), check.Command == null ? null : new XAttribute("command", check.Command),
+            check.ExitCode.HasValue ? new XAttribute("exit_code", check.ExitCode.Value) : null,
+            new XElement("summary", check.Summary))))
+        : null;
 
     private static XElement ProjectRef(string target, string relation) =>
         new("ref", new XAttribute("scope", "project"), new XAttribute("target", target), new XAttribute("relation", relation));
-
-    private static string Fingerprint(XElement element)
-    {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(element.ToString(SaveOptions.DisableFormatting)));
-        return Convert.ToHexString(bytes).ToLowerInvariant();
-    }
 
     private static string FormatTime(DateTimeOffset value) =>
         value.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);

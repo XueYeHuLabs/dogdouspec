@@ -14,6 +14,7 @@ DogdouSpec is an iteration-first specification and task management system design
 `workspace init` has already performed the following mechanical steps:
 - Created `.dogdouspec/` with authoritative schemas, backlog, and knowledge documents.
 - Written this skill to `.agents/skills/dogdouspec/` (SKILL.md + references/).
+- Recorded `.skill-state.xml` for a new Skill installation, with a sync baseline and optional history; existing or mixed installations retain their provenance.
 - Added `/.dogdouspec/_tmp/` to `.gitignore`.
 
 The following steps require **agent + owner judgment** — DogdouSpec does not automate them.
@@ -37,7 +38,7 @@ Tailor the section to your project's build commands (e.g., replace `.\build.cmd`
 | Path | Commit? | Note |
 |---|:---:|---|
 | `.dogdouspec/` | **Yes** | Authoritative state (backlog, knowledge, iterations, schemas) |
-| `.agents/skills/dogdouspec/` | **Yes** | Skill instructions for agents |
+| `.agents/skills/dogdouspec/` | **Yes** | Skill instructions and repository-specific `.skill-state.xml` baseline/history |
 | `AGENTS.md` | **Yes** | Project agent guidelines |
 | `.gitignore` | **Yes** | Now includes `/.dogdouspec/_tmp/` |
 | `.dogdouspec/_tmp/` | **No** | Runtime-only; already in `.gitignore` |
@@ -46,12 +47,14 @@ DogdouSpec never stages, commits, or pushes. Create the Git checkpoint explicitl
 
 ### Upgrading DogdouSpec
 
-After installing a new global binary or staging a vendored candidate, read the
-new binary's complete Guide before changing the repository:
+After installing a new global binary or staging a vendored candidate, inspect
+the status and read the new binary's focused upgrade guide:
 
 ```powershell
 dogdouspec --version
-dogdouspec skill guide --all
+dogdouspec skill status --format xml
+dogdouspec schema status --format xml
+dogdouspec skill guide --file references/upgrade.md
 ```
 
 Follow [the authoritative upgrade contract](references/upgrade.md). Inspect the
@@ -59,7 +62,16 @@ workspace, Skill, schema copies, repository rules, and Git state before calling
 any synchronization command. The CLI performs explicit mechanical operations;
 the calling agent reconciles `AGENTS.md`, local guidance, scripts, CI, and other
 repository-specific content. `skill sync` and `schema sync` never perform those
-judgment-based edits.
+judgment-based edits. Upgrade conditions are advisory: `skill sync --force`
+remains the caller's overwrite choice, with no mandatory customization log.
+
+Users and agents customize Skill Markdown directly. Consider recording why and
+what changed with `skill record --summary "..."`; read recent intent with
+`skill records --last 5`, and inspect local-to-new content with `skill diff`.
+The portable `.skill-state.xml` stores the last sync baseline and optional
+history together. `record` never resets that baseline; sync preserves history.
+Use `skill guide --all` only when the full guide is useful, or `skill export
+--output-dir <new-directory>` to read the embedded files without console encoding.
 
 ---
 
@@ -88,11 +100,13 @@ DogdouSpec replaces unstructured markdown tracking with **schema-validated XML a
 2. **Never Edit Managed XML Directly**: Never edit, write, or copy `.dogdouspec/*.xml` using text editors or scripts. All mutations must pass through the public CLI (`task update`, `task review`, `task add`, `task revise`, `task split`, `requirement propose`, `change propose`, `change apply`, `append`, `transaction apply`, `iteration confirm`).
 3. **Two-Phase Query Pattern**: Query compact indexes first (`ds:filter`), then read `task context --no-history` for the selected task before execution, including both iteration and task constraints. Load additional Task details only as needed. Never load whole task graphs into context.
 4. **Exact Revisions & Post-Mutation Re-Query**: Always pass exact expected revisions to mutating commands. After each mutation, validate the workspace with `dogdouspec validate` and re-query target documents.
+   Workspace validation covers managed XML, not external Markdown records or test artifacts. Run their own checks when changing such files; an unrelated XML validation is not evidence for those changes.
 5. **Respect Authority Boundaries**: Technical task automation never auto-completes product requirements, design decisions, acceptance criteria, or iterations. Stop and prompt the owner when product decisions are needed.
-6. **Terminal Task Immutability**: Tasks in `done`, `transferred`, `superseded`, or `cancelled` statuses are immutable; low-level edits and execution transitions fail with `TASK_IMMUTABLE`. Only append-only informational records may be added.
+6. **Terminal Task Immutability**: Tasks in `done`, `transferred`, `superseded`, or `cancelled` statuses are immutable; low-level edits and execution transitions fail with `TASK_IMMUTABLE`. Disposition commands reject unresolved active findings. During replanning only, explicit `change apply` resolution of a stranded finding on a non-done terminal task preserves task metadata and appends cited resolution history.
 7. **Replanning Execution Freeze**: When an iteration is in `status="replanning"`, task execution transitions (`start`, `resume`, `verify`, `complete`) fail closed with `ITERATION_REPLANNING_EXECUTION_FROZEN`. Technical planning helpers (`task add`, `task split`, `change apply`) and terminal dispositions remain enabled.
 8. **Semantic Agent Results Are Iteration State**: Persist implementation summaries, changed files or commits, commands and exit codes, review disposition, findings, risks, blockers, and handoff instructions in the relevant `tasks.xml` Task records. Do not create a durable agent-report ledger or depend on `.agents/work-results/` for recovery.
 9. **Raw Output Is Transient by Default**: Worker JSON/Markdown, raw prompts, chat transcripts, mutation request XML, and provider telemetry are transport or diagnostic material, not governed state. Large traces, dumps, packages, screenshots, or complete logs may remain in repository-approved artifact storage, but the Task record must preserve the semantic outcome and any required locator or digest.
+   Minimize recorded data: use sanitized descriptions and synthetic identifiers for external issue sources, examples and test fixtures; do not persist private repository URLs, account names, personal paths, secrets or raw reports where unnecessary. Optional recorder attribution is caller-declared, not authenticated or inferred from local account details.
 10. **Checkpoint Authoritative State**: In a Git-backed Mode B workspace, validate and checkpoint managed `.dogdouspec/` documents at material lifecycle, review, handoff, external-blocker, and release boundaries. Ignore only `.dogdouspec/_tmp/`. Never stage, commit, or push without user or repository authority; if authority is absent, report the workspace as locally durable but not transport-ready and list the uncheckpointed files.
 
 ---
@@ -165,6 +179,10 @@ dogdouspec task context --task "<TASK_ID>" --iteration "<ITERATION_ID>" --no-his
 
 This essential view includes constraints from `spec.xml` with `scope="iteration"` and from the Task with `scope="task"`, preserving optional `kind`. Both scopes apply; task constraints do not override iteration constraints. Resolve conflicting constraints before execution through the appropriate technical or owner decision path. `--no-history` omits supplemental history, never effective constraints. If essential context exceeds the byte limit, increase `--max-bytes`; do not bypass a failed context query with a raw Task read.
 
+If the result is marked `context_complete="false"`, its blocker detail is
+compact and it is not sufficient to proceed. Run the provided full-context
+command and read all effective constraints and blocker details first.
+
 When additional Task details or history are needed, query them separately:
 
 ```powershell
@@ -207,6 +225,14 @@ Raw Task queries and `task show` describe only `tasks.xml`; they do not replace 
    dogdouspec task verify --task "<TASK_ID>" [--iteration "<ITERATION_ID>"] [--covers "<CRITERION_ID>"] [--summary "..."] [--occurred-at <TIMESTAMP>] --format xml
    ```
 5. **Review Gate, When Required**: If the selected Task contains `<review required="true">`, submit `task review` while it is in `verification`.
+   For any actual review, optionally save its explanation with
+   `task review record --task "<TASK_ID>" --iteration "<ITERATION_ID>" --summary "..."`
+   and optional `--actor` / `--result approved|changes-requested`. This appends an
+   informational note, including on closed tasks. Use `task review status` for
+   factual configuration/results and commands, or `task review records --last 5`
+   for bounded history with record/submission sources. Include task/iteration
+   selection on these readers. Recorded results guide collaboration; callers
+   decide subsequent actions. Formal approvals remain explicit submissions.
    ```powershell
    # Porcelain review approval:
    dogdouspec task review approve --task "<TASK_ID>" [--iteration "<ITERATION_ID>"] [--actor reviewer] [--summary "..."] --format xml
@@ -245,6 +271,14 @@ When requirements, scope, constraints, or architecture need adjustment during an
 
 Backlog porcelain can generate omitted item ID, operation ID and UTC timestamp; actor defaults to `DOGDOUSPEC_ACTOR` or `agent`. Receipts return `<backlog-identity>` with exact replay parameters. Preserve them for retries; an omitted operation ID creates a new operation. With an explicit operation ID, omitted time is derived only from its `yyyyMMddTHHmmssZ` prefix; otherwise supply `--occurred-at`. `kind` is an open token, not a fixed enum. Research items should preserve the question and owner review condition; recording a suggestion does not approve its product design.
 
+Use `backlog record --id <ID> --summary "..."` to explain partial progress or add a
+follow-up without changing status, including after completion/cancellation.
+Read recent history with `backlog records --id <ID> --last 5 --format xml`.
+`schedule`, `complete` and `cancel` accept optional `--summary` and existing
+`--check-*` evidence fields; `--resolving-task` supplies an optional task link.
+Notes and evidence are collaboration aids, not prerequisites or automatic closure
+decisions. Reuse returned operation identity to retry without duplicating a note.
+
 ### 6. Post-Mutation Re-query & Validation
 
 Always re-validate the workspace and re-query after writing:
@@ -264,4 +298,4 @@ The Git status check is advisory and does not change DogdouSpec transaction succ
 - **[XPath Query & Projection Reference](references/xpath.md)**: Query optimization and `ds:filter` projections.
 - **[Mutation Operations Reference](references/mutations.md)**: Detailed semantics for all CLI mutation operations.
 - **[Authority & Lifecycle Reference](references/authority.md)**: Iteration readiness, owner gates, and replanning.
-- **[Upgrade Contract](references/upgrade.md)**: Guide-first binary and repository upgrade responsibilities, commands, verification, and recovery.
+- **[Upgrade Contract](references/upgrade.md)**: Advisory upgrade discovery, optional customization history, focused guidance, verification, and recovery.

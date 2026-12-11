@@ -5,6 +5,7 @@ using System.Xml.Linq;
 using DogdouSpec.Core.Formatting;
 using DogdouSpec.Core.Progression;
 using DogdouSpec.Core.Validation;
+using DogdouSpec.Core.Time;
 
 namespace DogdouSpec.Core.Tasks;
 
@@ -22,6 +23,9 @@ public sealed class TaskNextResult
     public string? ReasonCode { get; }
     public IReadOnlyList<ProgressionTaskCandidate> Candidates { get; }
     public ProgressionAssessmentResult? Progression { get; }
+    public int? StaleDays { get; }
+    private readonly IReadOnlyList<ProgressionTaskCandidate> _openCompletionCandidates;
+    private readonly IReadOnlyList<ProgressionTaskCandidate> _staleCandidates;
 
     public TaskNextResult(
         string iterationId,
@@ -40,7 +44,11 @@ public sealed class TaskNextResult
         string? actionCategory,
         string? reasonCode,
         IReadOnlyList<ProgressionTaskCandidate>? candidates = null,
-        ProgressionAssessmentResult? progression = null)
+        ProgressionAssessmentResult? progression = null,
+        int? staleDays = null,
+        IClock? clock = null,
+        string? requestedTaskId = null,
+        string? agentFilter = null)
     {
         IterationId = iterationId ?? string.Empty;
         TasksRevision = tasksRevision;
@@ -50,6 +58,16 @@ public sealed class TaskNextResult
         ReasonCode = reasonCode;
         Candidates = candidates ?? Array.Empty<ProgressionTaskCandidate>();
         Progression = progression;
+        StaleDays = staleDays;
+        DateTimeOffset now = (clock ?? SystemClock.Instance).UtcNow;
+        var advisoryCandidates = progression?.AllTaskCandidates.Where(c =>
+            (string.IsNullOrWhiteSpace(requestedTaskId) || string.Equals(c.TaskId, requestedTaskId, StringComparison.OrdinalIgnoreCase)) &&
+            (string.IsNullOrWhiteSpace(agentFilter) ||
+                (c.ActionCategory == ProgressionActionCategories.ReviewRequired
+                    ? !string.Equals(c.Agent, agentFilter, StringComparison.OrdinalIgnoreCase)
+                    : string.IsNullOrWhiteSpace(c.Agent) || string.Equals(c.Agent, agentFilter, StringComparison.OrdinalIgnoreCase)))).ToArray() ?? [];
+        _openCompletionCandidates = advisoryCandidates.Where(c => c.HasOpenCompletion).ToArray();
+        _staleCandidates = advisoryCandidates.Where(c => GovernanceAdvisories.IsStale(c.Status, c.UpdatedAt, staleDays, now)).ToArray();
     }
 
     public string ToXmlString()
@@ -139,6 +157,22 @@ public sealed class TaskNextResult
                 writer.WriteElementString("summary", Reason);
             }
 
+            foreach (var candidate in _openCompletionCandidates)
+            {
+                writer.WriteStartElement("warning");
+                writer.WriteAttributeString("code", GovernanceAdvisories.OpenTaskCompletion);
+                writer.WriteAttributeString("task", candidate.TaskId);
+                writer.WriteString("Task has completion history but remains nonterminal; inspect its criteria and lifecycle.");
+                writer.WriteEndElement();
+            }
+            foreach (var candidate in _staleCandidates)
+            {
+                writer.WriteStartElement("warning");
+                writer.WriteAttributeString("code", GovernanceAdvisories.StaleOpenTask);
+                writer.WriteAttributeString("task", candidate.TaskId);
+                writer.WriteString("Task remains nonterminal past the requested inactivity threshold; inspect its actual state.");
+                writer.WriteEndElement();
+            }
             writer.WriteEndElement(); // </task-next>
             writer.WriteEndDocument();
         }
@@ -196,6 +230,10 @@ public sealed class TaskNextResult
             sb.AppendLine(CultureInfo.InvariantCulture, $"No actionable task found ({Reason}).");
         }
 
+        foreach (var candidate in _openCompletionCandidates)
+            sb.AppendLine(CultureInfo.InvariantCulture, $"[WARNING] {GovernanceAdvisories.OpenTaskCompletion}: Task '{candidate.TaskId}' has completion history but remains nonterminal.");
+        foreach (var candidate in _staleCandidates)
+            sb.AppendLine(CultureInfo.InvariantCulture, $"[WARNING] {GovernanceAdvisories.StaleOpenTask}: Task '{candidate.TaskId}' remains nonterminal past the requested inactivity threshold.");
         return sb.ToString();
     }
 

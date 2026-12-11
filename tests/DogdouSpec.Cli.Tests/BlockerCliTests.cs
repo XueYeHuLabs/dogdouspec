@@ -127,7 +127,7 @@ public sealed class BlockerCliTests
             "--format", "xml");
 
         Assert.AreEqual(0, blockExit, $"Block stderr: {blockErr}");
-        StringAssert.Contains(blockOut, "task update");
+        StringAssert.Contains(blockOut, "task block");
 
         // Verify task is now blocked in XML
         var tasksPath = Path.Combine(workspace, iterId, "tasks.xml");
@@ -251,7 +251,7 @@ public sealed class BlockerCliTests
             "--format", "xml");
 
         Assert.AreEqual(0, blockExit, $"Block stderr: {blockErr}");
-        StringAssert.Contains(blockOut, "task update");
+        StringAssert.Contains(blockOut, "task block");
 
         // 2. Verify task status remains 'in-progress' in tasks.xml
         var tasksPath = Path.Combine(workspace, iterId, "tasks.xml");

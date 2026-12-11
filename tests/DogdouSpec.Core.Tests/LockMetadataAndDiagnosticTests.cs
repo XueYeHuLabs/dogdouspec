@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Xml.Linq;
 using DogdouSpec.Core.Diagnostics;
 using DogdouSpec.Core.Transactions;
 
@@ -8,6 +9,18 @@ namespace DogdouSpec.Core.Tests;
 public sealed class LockMetadataAndDiagnosticTests
 {
     private string _tempDir = null!;
+
+    [TestMethod]
+    public void DiagnosticOutput_EscapesInvalidCharactersAndPreservesUnicode()
+    {
+        var envelope = new DiagnosticsEnvelope("test", Diagnostic.Error(DiagnosticCodes.InvalidArgument,
+            "Invalid \u0001 and \uD800 alongside 中文 and 🚀.", "document\u0000.xml"));
+        var diagnostic = XElement.Parse(envelope.ToXmlString()).Element("diagnostic")!;
+        Assert.AreEqual("document\\u0000.xml", (string?)diagnostic.Attribute("document"));
+        Assert.AreEqual("Invalid \\u0001 and \\uD800 alongside 中文 and 🚀.", diagnostic.Value);
+        StringAssert.Contains(envelope.ToHumanString(), diagnostic.Value);
+        Assert.AreEqual(2, envelope.GetExitCode());
+    }
 
     [TestInitialize]
     public void SetUp()

@@ -14,7 +14,7 @@ public static class TaskRecordsQuery
 {
     private static readonly string[] DefaultFields = { "id", "kind", "status", "created_at", "summary" };
     private static readonly HashSet<string> AttributeFields = new(StringComparer.Ordinal)
-        { "id", "kind", "status", "created_at", "actor", "operation_id" };
+        { "id", "kind", "status", "created_at", "actor", "recorded_by", "operation_id" };
     private static readonly HashSet<string> ElementFields = new(StringComparer.Ordinal)
         { "index", "summary", "context", "options", "impact", "outcome", "checks", "covers", "sources" };
 
